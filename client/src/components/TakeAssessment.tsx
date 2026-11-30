@@ -6,6 +6,7 @@ import type { AssessmentSubmissionStatus, GeneratedAssessment, IntegrityClientEv
 import { useAuth } from '../contexts/AuthContext';
 import { enterFullscreen, getAttemptSessionId, isFullscreenSupported, useIntegrityMonitor } from '../hooks/useIntegrityMonitor';
 import { describeEvent } from '../utils/integrityText';
+import { IntegrityToasts, useIntegrityToasts } from './IntegrityToasts';
 import { useWebcamCapture } from '../hooks/useWebcamCapture';
 import { studentFacingInstructions } from '../utils/assessmentInstructions';
 
@@ -139,6 +140,8 @@ const TakeAssessment: React.FC = () => {
   const webcamRequired = webcamMode !== 'off' && Boolean(integritySettings?.webcam_required);
   const [webcamConsent, setWebcamConsent] = useState(false);
   const flagSnapshotRef = useRef<() => void>(() => {});
+  // A short warning for each monitored action the student takes (copying, leaving the window, ...).
+  const integrityToasts = useIntegrityToasts();
   const monitor = useIntegrityMonitor({
     active: attemptActive,
     token: attemptToken,
@@ -156,6 +159,7 @@ const TakeAssessment: React.FC = () => {
         || (event.type === 'paste' && !event.blocked && (event.chars ?? 0) >= 200)
         || (event.type === 'focus_lost' && (event.duration_ms ?? 0) >= 5000);
       if (serious) flagSnapshotRef.current();
+      integrityToasts.notify(event);
     }
   });
   const webcam = useWebcamCapture({
@@ -970,6 +974,9 @@ const TakeAssessment: React.FC = () => {
               Camera on
             </div>
           </div>
+        )}
+        {monitored && attemptActive && (
+          <IntegrityToasts toasts={integrityToasts.toasts} onDismiss={integrityToasts.dismiss} />
         )}
         {monitored && attemptToken && (
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-violet-200 bg-white px-4 py-3 shadow-sm">
