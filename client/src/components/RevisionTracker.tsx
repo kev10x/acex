@@ -12,9 +12,13 @@ import {
   X,
   XCircle
 } from 'lucide-react';
+import ReviewCommentsPanel from './ReviewCommentsPanel';
+import DocumentChatWidget from './DocumentChatWidget';
 import {
   revisionsApi,
+  type RevisionChanges,
   type RevisionComparison,
+  type RevisionFeedbackCheck,
   type RevisionSeriesListItem,
   type RevisionSubmission,
   type RevisionSeries
@@ -101,6 +105,78 @@ function ScoreTable({ scores, totalScore, totalPoints }: {
   );
 }
 
+// ─── Previous feedback check ──────────────────────────────────────────────────
+
+const FEEDBACK_STATUS: Record<string, { label: string; className: string }> = {
+  addressed: { label: 'Addressed', className: 'bg-emerald-100 text-emerald-800' },
+  partly_addressed: { label: 'Partly addressed', className: 'bg-amber-100 text-amber-800' },
+  not_addressed: { label: 'Not addressed', className: 'bg-red-100 text-red-800' }
+};
+
+function PreviousFeedbackCheck({ items }: { items: RevisionFeedbackCheck[] }) {
+  const count = (status: string) => items.filter((item) => item.status === status).length;
+  return (
+    <div>
+      <h4 className="mb-1 text-sm font-semibold text-gray-800">Feedback from the previous revision</h4>
+      <p className="mb-2 text-xs text-gray-500">
+        {count('addressed')} addressed · {count('partly_addressed')} partly · {count('not_addressed')} not addressed
+        {items.some((item) => !item.status) ? ` · ${items.filter((item) => !item.status).length} not checked` : ''}
+      </p>
+      <ul className="space-y-1.5">
+        {items.map((item) => {
+          const status = item.status ? FEEDBACK_STATUS[item.status] : null;
+          return (
+            <li key={item.id} className="rounded-md border border-gray-200 px-3 py-2 text-xs">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <p className="min-w-0 flex-1 text-gray-800">
+                  <span className="font-semibold">{item.id}.</span>{' '}
+                  {item.location && <span className="text-gray-500">[{item.location}] </span>}
+                  {item.comment}
+                </p>
+                <span className={`shrink-0 rounded px-1.5 py-0.5 font-medium ${status?.className || 'bg-gray-100 text-gray-600'}`}>
+                  {status?.label || 'Not checked'}
+                </span>
+              </div>
+              {item.note && <p className="mt-1 text-gray-600">{item.note}</p>}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+// ─── Changes (sentence diff) ──────────────────────────────────────────────────
+
+function ChangesPanel({ changes }: { changes: RevisionChanges }) {
+  const { stats } = changes;
+  if (changes.mode === 'identical') {
+    return <p className="text-sm text-gray-600">No changes: this revision has the same text as the previous one.</p>;
+  }
+  return (
+    <div className="space-y-3">
+      <p className="text-xs text-gray-600">
+        {stats.added} sentence{stats.added === 1 ? '' : 's'} added, {stats.removed} removed, {stats.unchanged} unchanged
+        ({stats.change_density}% changed){changes.mode === 'rewrite' ? '. Substantially rewritten.' : '.'}
+        {' '}A changed sentence shows as removed then added.
+      </p>
+      {changes.blocks.map((block, index) => (
+        <div key={index} className="overflow-hidden rounded-md border border-gray-200 text-xs leading-relaxed">
+          {block.before_context.map((text, i) => <p key={`b${i}`} className="px-3 py-1 text-gray-500">{text}</p>)}
+          {block.removed.map((text, i) => (
+            <p key={`r${i}`} className="bg-red-50 px-3 py-1 text-red-800 line-through decoration-red-300"><span className="mr-1 font-mono no-underline">−</span>{text}</p>
+          ))}
+          {block.added.map((text, i) => (
+            <p key={`a${i}`} className="bg-emerald-50 px-3 py-1 text-emerald-900"><span className="mr-1 font-mono">+</span>{text}</p>
+          ))}
+          {block.after_context.map((text, i) => <p key={`f${i}`} className="px-3 py-1 text-gray-500">{text}</p>)}
+        </div>
+      ))}
+      {changes.truncated && <p className="text-xs text-gray-500">Only the first {changes.blocks.length} changes are shown.</p>}
+    </div>
+  );
+}
+
 // ─── Comparison Panel ─────────────────────────────────────────────────────────
 
 function ComparisonPanel({ comparison }: { comparison: RevisionComparison }) {
@@ -162,6 +238,10 @@ function ComparisonPanel({ comparison }: { comparison: RevisionComparison }) {
         )}
       </div>
 
+      {comparison.previous_feedback && comparison.previous_feedback.length > 0 && (
+        <PreviousFeedbackCheck items={comparison.previous_feedback} />
+      )}
+
       {(comparison.key_improvement || comparison.key_remaining_issue) && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-1">
           {comparison.key_improvement && (
@@ -197,7 +277,16 @@ function RevisionCard({
   isExpanded: boolean;
   onToggle: () => void;
 }) {
-  const [activeTab, setActiveTab] = useState<'scores' | 'feedback' | 'comparison'>('scores');
+  const [activeTab, setActiveTab] = useState<'scores' | 'feedback' | 'comments' | 'comparison' | 'changes'>('scores');
+  const hasComments = Boolean(revision.review_comments && revision.review_comments.length > 0);
+  const tabs = [
+    'scores',
+    'feedback',
+    ...(hasComments ? ['comments'] : []),
+    ...(revision.comparison ? ['comparison'] : []),
+    ...(revision.comparison?.changes ? ['changes'] : [])
+  ] as const;
+  const tabLabel: Record<string, string> = { comments: 'Detailed comments', comparison: 'Vs. Previous', changes: 'Changes' };
 
   return (
     <div className="border border-gray-200 rounded-xl overflow-hidden">
@@ -233,7 +322,7 @@ function RevisionCard({
       {isExpanded && (
         <div className="border-t border-gray-200">
           <div className="flex border-b border-gray-200 bg-gray-50">
-            {(['scores', 'feedback', ...(revision.comparison ? ['comparison'] : [])] as const).map(tab => (
+            {tabs.map(tab => (
               <button
                 key={tab}
                 onClick={() => setActiveTab(tab as typeof activeTab)}
@@ -243,7 +332,7 @@ function RevisionCard({
                     : 'text-gray-500 hover:text-gray-700'
                 }`}
               >
-                {tab === 'comparison' ? 'Vs. Previous' : tab}
+                {tabLabel[tab] || tab}
               </button>
             ))}
           </div>
@@ -256,8 +345,14 @@ function RevisionCard({
                 {revision.overall_feedback || 'No feedback available.'}
               </p>
             )}
+            {activeTab === 'comments' && revision.review_comments && (
+              <ReviewCommentsPanel comments={revision.review_comments} title={`Revision ${revision.revision_number}${revision.filename ? ` – ${revision.filename}` : ''}`} />
+            )}
             {activeTab === 'comparison' && revision.comparison && (
               <ComparisonPanel comparison={revision.comparison} />
+            )}
+            {activeTab === 'changes' && revision.comparison?.changes && (
+              <ChangesPanel changes={revision.comparison.changes} />
             )}
           </div>
         </div>
@@ -386,7 +481,53 @@ function SeriesDetail({
           ))
         )}
       </div>
+      {!readOnly && series.revisions.length > 0 && <RevisionChat series={series} />}
     </div>
+  );
+}
+
+// ─── Lecturer chat about a revision ───────────────────────────────────────────
+
+function RevisionChat({ series }: { series: RevisionSeries & { revisions: RevisionSubmission[] } }) {
+  const latest = series.revisions[series.revisions.length - 1].revision_number;
+  const [revisionNumber, setRevisionNumber] = useState(latest);
+  // Follow the newest revision when one is uploaded.
+  useEffect(() => { setRevisionNumber(latest); }, [series.id, latest]);
+  const current = series.revisions.find((r) => r.revision_number === revisionNumber);
+
+  return (
+    <DocumentChatWidget
+      contextKey={`series-${series.id}-revision-${revisionNumber}`}
+      title={`${series.name}: revision ${revisionNumber}`}
+      subtitle={[series.student_name, current?.filename].filter(Boolean).join(' · ') || undefined}
+      headerExtra={series.revisions.length > 1 ? (
+        <label className="flex items-center gap-2">
+          <span className="text-primary-100">Revision</span>
+          <select
+            value={revisionNumber}
+            onChange={(e) => setRevisionNumber(Number(e.target.value))}
+            className="rounded border-0 bg-primary-600 py-0.5 pl-2 pr-7 text-xs text-white focus:ring-2 focus:ring-white"
+          >
+            {[...series.revisions].reverse().map((r) => (
+              <option key={r.revision_number} value={r.revision_number}>
+                {r.revision_number}{r.revision_number === latest ? ' (latest)' : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : undefined}
+      suggestions={revisionNumber > 1 ? [
+        'Which earlier comments are still not addressed?',
+        'What are the most significant changes in this revision?',
+        'Did the changes improve the weakest criterion?',
+        'Is anything worse than in the previous revision?'
+      ] : [
+        'Summarise the main weaknesses to fix in the next revision',
+        'Explain the lowest-scoring criterion with evidence from the text',
+        'Where are claims made without citations?'
+      ]}
+      send={(question, history) => revisionsApi.chat(series.id, { question, history, revision_number: revisionNumber })}
+    />
   );
 }
 

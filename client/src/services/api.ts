@@ -242,6 +242,7 @@ export interface MarkingScore {
   rubric_basis?: string; // which rubric descriptor/level drove this score
   feedback: string;
   confidence?: number; // 0-100 confidence level for this criterion
+  feedback_edited?: boolean; // changed by the lecturer after marking
 }
 
 export interface Correction {
@@ -259,6 +260,26 @@ export interface LanguageError {
   error_type: 'grammar' | 'spelling' | 'reference' | 'punctuation' | 'style';
   correction: string;
   explanation: string;
+}
+
+/** A detailed review comment on a treatise, thesis or dissertation, tied to where the change is needed. */
+export interface ReviewComment {
+  id: number;
+  section: string | null;
+  page?: number | null;
+  quote: string | null;
+  comment: string;
+  category: string;
+  severity: 'major' | 'minor';
+  criterion: string | null;
+  edited?: boolean;
+}
+
+/** A lecturer chat answer; context says whether the whole document or excerpts were used. */
+export interface DocumentChatReply {
+  answer: string;
+  context: { mode: 'full' | 'excerpts'; passages: number | null };
+  revision_number?: number;
 }
 
 export interface MarkingResult {
@@ -285,6 +306,7 @@ export interface MarkingResult {
   estimated_cost_usd?: number | null;
   corrections?: Correction[]; // Array of corrections and suggestions with location information
   language_errors?: LanguageError[]; // Array of grammar, spelling, and reference errors
+  review_comments?: ReviewComment[] | null; // Treatise, thesis or dissertation: comments tied to locations
   feedback_type?: 'standard' | 'prescriptive' | 'reflective' | 'critical' | 'genie';
   feedback_verbosity?: 'brief' | 'standard' | 'comprehensive';
   prescriptive_table?: Array<{ criterion: string; issue: string; location: string; fix: string; priority: string }>;
@@ -503,10 +525,16 @@ export const resultsAPI = {
   getFeedbackVideoContent: (resultId: number) => api.get(`/results/feedback-video/${resultId}/content`, { responseType: 'blob' }),
   setModerationFlag: (id: number, data: { flagged: boolean; moderation_reason?: string }) =>
     api.post(`/results/${id}/moderation-flag`, data),
+  // Edit generated comments: detailed review comments (whole list) and/or criterion feedback text.
+  saveComments: (id: number, data: { review_comments?: Partial<ReviewComment>[]; criterion_feedback?: Record<string, string> }) =>
+    api.put<{ success: boolean; scores: MarkingResult['scores']; review_comments: ReviewComment[] | null; outputs: Record<string, string> }>(`/results/${id}/comments`, data),
   saveLecturerOverride: (id: number, data: { custom_feedback?: string | null; override_total_score?: number | null; moderation_reason?: string | null }) =>
     api.put(`/results/${id}/lecturer-override`, data),
   chat: (id: number, data: { question: string; history?: Array<{ role: string; content: string }> }) =>
     api.post<{ answer: string }>(`/results/${id}/chat`, data),
+  // Lecturers: questions answered from the marked document itself and its marking.
+  documentChat: (id: number, data: { question: string; history?: Array<{ role: string; content: string }> }) =>
+    api.post<DocumentChatReply>(`/results/${id}/document-chat`, data),
   renameResult: (id: number, name: string) =>
     api.put<{ success: boolean; custom_name: string | null }>(`/results/${id}/rename`, { name }),
 };
@@ -2542,6 +2570,31 @@ export interface RevisionCriterionChange {
   detail: string;
 }
 
+/** A piece of feedback on the previous revision, checked against what changed. */
+export interface RevisionFeedbackCheck {
+  id: number;
+  location: string;
+  comment: string;
+  quote: string | null;
+  status: 'addressed' | 'partly_addressed' | 'not_addressed' | null;
+  note: string | null;
+}
+
+/** Sentence-level changes from the previous revision. */
+export interface RevisionChangeBlock {
+  before_context: string[];
+  removed: string[];
+  added: string[];
+  after_context: string[];
+}
+
+export interface RevisionChanges {
+  mode: 'identical' | 'diff' | 'rewrite';
+  stats: { added: number; removed: number; unchanged: number; change_density: number };
+  blocks: RevisionChangeBlock[];
+  truncated: boolean;
+}
+
 export interface RevisionComparison {
   improved_criteria: RevisionCriterionChange[];
   regressed_criteria: RevisionCriterionChange[];
@@ -2549,6 +2602,8 @@ export interface RevisionComparison {
   narrative_summary: string;
   key_improvement: string;
   key_remaining_issue: string;
+  previous_feedback?: RevisionFeedbackCheck[];
+  changes?: RevisionChanges;
 }
 
 export interface RevisionScore {
@@ -2567,6 +2622,7 @@ export interface RevisionSubmission {
   total_score: number;
   scores: RevisionScore[];
   corrections: unknown[];
+  review_comments?: ReviewComment[] | null;
   comparison: RevisionComparison | null;
   filename: string;
   uploaded_at: string;
@@ -2590,6 +2646,12 @@ export interface RevisionSeriesListItem extends RevisionSeries {
 }
 
 export const revisionsApi = {
+  // Lecturers: questions about one revision (latest when revision_number is omitted).
+  chat: async (seriesId: number, data: { question: string; history?: Array<{ role: string; content: string }>; revision_number?: number }) => {
+    const response = await api.post<DocumentChatReply>(`/revisions/${seriesId}/chat`, data);
+    return response.data;
+  },
+
   createSeries: async (name: string, student_name: string, rubric_id: number) => {
     const response = await api.post('/revisions', { name, student_name, rubric_id });
     return response.data as { success: boolean; series: RevisionSeries };

@@ -16,6 +16,9 @@ import { ReviewMode, filterResultsByReviewMode, summarizeReviewQueue } from './r
 import StatePanel from './feedback/StatePanel';
 import { DEFAULT_MARKING_LEVEL, EDUCATION_LEVEL_OPTIONS, normalizeEducationLevelValue } from '../constants/educationLevels';
 import FeedbackChatWidget from './FeedbackChatWidget';
+import ReviewCommentsPanel from './ReviewCommentsPanel';
+import EditableFeedback from './EditableFeedback';
+import DocumentChatWidget from './DocumentChatWidget';
 
 type GroupByOption = 'none' | 'rubric' | 'date' | 'folder';
 
@@ -375,6 +378,12 @@ const ResultsDashboard: React.FC = () => {
   const applyResultPatch = (id: number, patch: Partial<MarkingResult>) => {
     setAllResults((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
     setSelectedResult((prev) => (prev && prev.id === id ? { ...prev, ...patch } : prev));
+  };
+
+  // Lecturer edits to generated comments; the server also rebuilds the Word/PDF outputs.
+  const saveComments = async (result: MarkingResult, data: Parameters<typeof resultsAPI.saveComments>[1]) => {
+    const res = await resultsAPI.saveComments(result.id, data);
+    applyResultPatch(result.id, { scores: res.data.scores, review_comments: res.data.review_comments });
   };
 
   const handleToggleModerationFlag = async (result: MarkingResult) => {
@@ -1926,12 +1935,15 @@ const ResultsDashboard: React.FC = () => {
                               </p>
                             </div>
                           )}
-                          {score.feedback && (
+                          {(score.feedback || canModerate) && (
                             <div className="mt-3 pt-3 border-t border-gray-100">
-                            <p className="text-sm text-gray-700 whitespace-pre-wrap break-words leading-relaxed">
-                              {score.feedback}
-                            </p>
-                          </div>
+                              <EditableFeedback
+                                text={score.feedback || ''}
+                                label={score.criterion_name}
+                                edited={score.feedback_edited}
+                                onSave={canModerate ? (text) => saveComments(selectedResult, { criterion_feedback: { [score.criterion_name]: text } }) : undefined}
+                              />
+                            </div>
                           )}
                         </div>
                       ))}
@@ -2087,6 +2099,14 @@ const ResultsDashboard: React.FC = () => {
                   </div>
                 )}
 
+                {((Array.isArray(selectedResult.review_comments) && selectedResult.review_comments.length > 0) || canModerate) && (
+                  <ReviewCommentsPanel
+                    comments={selectedResult.review_comments || []}
+                    title={[selectedResult.student_name, selectedResult.filename].filter(Boolean).join(' – ') || undefined}
+                    onSave={canModerate ? (comments) => saveComments(selectedResult, { review_comments: comments }) : undefined}
+                  />
+                )}
+
                 {Array.isArray(selectedResult.corrections) && selectedResult.corrections.length > 0 && (
                   <div>
                     <h4 className="text-sm font-medium text-gray-700 mb-3">Corrections & Suggestions Report</h4>
@@ -2239,7 +2259,24 @@ const ResultsDashboard: React.FC = () => {
       )}
 
       {/* Floating feedback chat widget — persists regardless of scroll position */}
-      <FeedbackChatWidget selectedResult={selectedResult} />
+      {canModerate ? (
+        selectedResult && (
+          <DocumentChatWidget
+            contextKey={`result-${selectedResult.id}`}
+            title={selectedResult.custom_name || selectedResult.filename || 'Marked document'}
+            subtitle={[selectedResult.student_name, selectedResult.rubric_name].filter(Boolean).join(' · ') || undefined}
+            suggestions={[
+              'Summarise the main strengths and weaknesses',
+              'Explain the lowest-scoring criterion with evidence from the text',
+              'Where are claims made without citations?',
+              ...(selectedResult.review_comments?.length ? ['Which major comments should the student fix first?'] : ['Is the argument consistent from introduction to conclusion?'])
+            ]}
+            send={async (question, history) => (await resultsAPI.documentChat(selectedResult.id, { question, history })).data}
+          />
+        )
+      ) : (
+        <FeedbackChatWidget selectedResult={selectedResult} />
+      )}
 
       {/* Delete Confirmation Modal */}
       {showDeleteConfirm && (
