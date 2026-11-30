@@ -10,7 +10,9 @@ describe('integrityToastFor', () => {
       title: 'Pasting is not allowed and was blocked',
       detail: 'This has been recorded and your lecturer will see it.'
     });
-    expect(integrityToastFor(event({ type: 'paste' }))?.title).toBe('Pasting is not allowed in this assessment');
+    // Only logged (students were told it is allowed but recorded): no "not allowed".
+    expect(integrityToastFor(event({ type: 'paste' }))?.title).toBe('Pasting is recorded in this assessment');
+    expect(integrityToastFor(event({ type: 'copy' }))?.title).toBe('Copying is recorded in this assessment');
     expect(integrityToastFor(event({ type: 'cut' }))?.key).toBe('copy');
     expect(integrityToastFor(event({ type: 'screenshot_key' }))?.title).toBe('Screenshots are not allowed');
     expect(integrityToastFor(event({ type: 'print_attempt' }))?.title).toBe('Printing is not allowed');

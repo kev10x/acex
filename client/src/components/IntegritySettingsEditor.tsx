@@ -87,7 +87,7 @@ export default function IntegritySettingsEditor({
     }
   };
 
-  const toggle = (key: 'require_fullscreen' | 'hide_questions_on_leave' | 'shuffle_questions', label: string, hint: string) => (
+  const toggle = (key: 'require_fullscreen' | 'hide_questions_on_leave' | 'shuffle_questions' | 'warn_students', label: string, hint: string) => (
     <label className="flex items-start gap-2 text-sm">
       <input
         type="checkbox"
@@ -148,6 +148,7 @@ export default function IntegritySettingsEditor({
         {toggle('require_fullscreen', 'Require full screen', 'Questions are hidden until the student returns to full screen.')}
         {toggle('hide_questions_on_leave', 'Hide questions when away', 'Questions disappear while the assessment is not the active window.')}
         {toggle('shuffle_questions', 'Shuffle question order', 'Each student gets the questions in a different order.')}
+        {toggle('warn_students', 'Warn students on screen', 'A short warning appears when a monitored action (pasting, leaving the window, ...) is recorded. Turn off to monitor silently.')}
         {choice('copy_paste', 'Copy and paste')}
         {choice('right_click', 'Right-click')}
         {choice('screenshots', 'Screenshot keys', { log: 'Log only', block: 'Log, wipe clipboard and hide questions briefly' })}

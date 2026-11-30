@@ -26,17 +26,19 @@ export const AWAY_TOAST_MIN_MS = 2000;
 export function integrityToastFor(event: IntegrityClientEvent): IntegrityToastMessage | null {
   const blocked = Boolean(event.blocked);
   switch (event.type) {
+    // Where copy and paste are only logged, students were told they are allowed but recorded,
+    // so the warning says it was recorded rather than that it is not allowed.
     case 'paste':
       return {
         key: 'paste',
-        title: blocked ? 'Pasting is not allowed and was blocked' : 'Pasting is not allowed in this assessment',
+        title: blocked ? 'Pasting is not allowed and was blocked' : 'Pasting is recorded in this assessment',
         detail: RECORDED
       };
     case 'copy':
     case 'cut':
       return {
         key: 'copy',
-        title: blocked ? 'Copying is not allowed and was blocked' : 'Copying is not allowed in this assessment',
+        title: blocked ? 'Copying is not allowed and was blocked' : 'Copying is recorded in this assessment',
         detail: RECORDED
       };
     case 'context_menu':

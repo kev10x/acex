@@ -26,6 +26,7 @@ const describeMonitoring = (settings: IntegritySettings) => [
     ? 'Screenshot keys are recorded, and questions are briefly hidden when one is pressed.'
     : 'Screenshot keys (such as Print Screen) are recorded.',
   'Text that appears faster than it can be typed is recorded.',
+  settings.warn_students !== false ? 'You will see a short warning on screen whenever one of these actions is recorded.' : null,
   'Your IP address is recorded when you start and while you work.',
   settings.allowed_ip_ranges.length ? 'You can only start this assessment from the exam venue network.' : null,
   'You must choose to submit or exit when you finish. Closing the page does not end the assessment.'
@@ -160,7 +161,7 @@ const TakeAssessment: React.FC = () => {
         || (event.type === 'paste' && !event.blocked && (event.chars ?? 0) >= 200)
         || (event.type === 'focus_lost' && (event.duration_ms ?? 0) >= 5000);
       if (serious) flagSnapshotRef.current();
-      integrityToasts.notify(event);
+      if (integritySettings?.warn_students !== false) integrityToasts.notify(event);
     }
   });
   const webcam = useWebcamCapture({
