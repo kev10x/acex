@@ -11,6 +11,7 @@ const aiConfig = require('../config/ai-config');
 const aiService = require('../services/aiService');
 const { diffRevisions } = require('../services/revisionDiffService');
 const { attachReviewComments } = require('../services/reviewCommentsService');
+const { answerDocumentQuestion } = require('../services/documentChatService');
 
 const router = express.Router();
 
@@ -550,6 +551,56 @@ router.get('/:id', requireAuth, async (req, res) => {
   } catch (err) {
     console.error('Error fetching revision series:', err);
     res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/revisions/:id/chat — lecturer questions about one revision: its text, its marking,
+// the changes from the previous revision and whether earlier feedback was addressed.
+router.post('/:id/chat', requireAuth, requireRoles(['management', 'lecturer']), async (req, res) => {
+  try {
+    const seriesId = parseInt(req.params.id, 10);
+    const series = firstRow(await query(
+      `SELECT rs.*, r.name AS rubric_name, r.total_points
+       FROM revision_series rs JOIN rubrics r ON r.id = rs.rubric_id
+       WHERE rs.id = ? AND rs.user_id = ?`,
+      [seriesId, req.user.id]
+    ));
+    if (!series) return res.status(404).json({ error: 'Series not found' });
+
+    const revisionNumber = parseInt(req.body?.revision_number, 10);
+    const revision = firstRow(await query(
+      `SELECT rv.revision_number, rv.comparison_json, a.filename, a.extracted_text,
+              mr.scores, mr.feedback, mr.total_score, mr.corrections, mr.review_comments
+       FROM revision_submissions rv
+       JOIN assignments a ON a.id = rv.assignment_id
+       LEFT JOIN marking_results mr ON mr.id = rv.marking_result_id
+       WHERE rv.series_id = ?${Number.isFinite(revisionNumber) ? ' AND rv.revision_number = ?' : ''}
+       ORDER BY rv.revision_number DESC LIMIT 1`,
+      Number.isFinite(revisionNumber) ? [seriesId, revisionNumber] : [seriesId]
+    ));
+    if (!revision) return res.status(404).json({ error: 'Revision not found' });
+
+    const { answer, context } = await answerDocumentQuestion({
+      question: req.body?.question,
+      history: req.body?.history,
+      documentText: revision.extracted_text || '',
+      filename: revision.filename,
+      marking: {
+        rubricName: series.rubric_name,
+        totalScore: revision.total_score,
+        maxPoints: series.total_points,
+        overallFeedback: revision.feedback,
+        scores: parseJson(revision.scores, []),
+        reviewComments: parseJson(revision.review_comments, []) || [],
+        corrections: parseJson(revision.corrections, []) || []
+      },
+      revision: { number: revision.revision_number, comparison: parseJson(revision.comparison_json, null) }
+    });
+    res.json({ answer, context, revision_number: revision.revision_number });
+  } catch (error) {
+    if (error.status === 400) return res.status(400).json({ error: error.message });
+    console.error('Revision chat error:', error);
+    res.status(500).json({ error: 'Failed to answer the question' });
   }
 });
 

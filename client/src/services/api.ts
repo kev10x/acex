@@ -275,6 +275,13 @@ export interface ReviewComment {
   edited?: boolean;
 }
 
+/** A lecturer chat answer; context says whether the whole document or excerpts were used. */
+export interface DocumentChatReply {
+  answer: string;
+  context: { mode: 'full' | 'excerpts'; passages: number | null };
+  revision_number?: number;
+}
+
 export interface MarkingResult {
   id: number;
   assignment_id: number;
@@ -525,6 +532,9 @@ export const resultsAPI = {
     api.put(`/results/${id}/lecturer-override`, data),
   chat: (id: number, data: { question: string; history?: Array<{ role: string; content: string }> }) =>
     api.post<{ answer: string }>(`/results/${id}/chat`, data),
+  // Lecturers: questions answered from the marked document itself and its marking.
+  documentChat: (id: number, data: { question: string; history?: Array<{ role: string; content: string }> }) =>
+    api.post<DocumentChatReply>(`/results/${id}/document-chat`, data),
   renameResult: (id: number, name: string) =>
     api.put<{ success: boolean; custom_name: string | null }>(`/results/${id}/rename`, { name }),
 };
@@ -2636,6 +2646,12 @@ export interface RevisionSeriesListItem extends RevisionSeries {
 }
 
 export const revisionsApi = {
+  // Lecturers: questions about one revision (latest when revision_number is omitted).
+  chat: async (seriesId: number, data: { question: string; history?: Array<{ role: string; content: string }>; revision_number?: number }) => {
+    const response = await api.post<DocumentChatReply>(`/revisions/${seriesId}/chat`, data);
+    return response.data;
+  },
+
   createSeries: async (name: string, student_name: string, rubric_id: number) => {
     const response = await api.post('/revisions', { name, student_name, rubric_id });
     return response.data as { success: boolean; series: RevisionSeries };

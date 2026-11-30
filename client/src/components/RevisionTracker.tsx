@@ -13,6 +13,7 @@ import {
   XCircle
 } from 'lucide-react';
 import ReviewCommentsPanel from './ReviewCommentsPanel';
+import DocumentChatWidget from './DocumentChatWidget';
 import {
   revisionsApi,
   type RevisionChanges,
@@ -480,7 +481,53 @@ function SeriesDetail({
           ))
         )}
       </div>
+      {!readOnly && series.revisions.length > 0 && <RevisionChat series={series} />}
     </div>
+  );
+}
+
+// ─── Lecturer chat about a revision ───────────────────────────────────────────
+
+function RevisionChat({ series }: { series: RevisionSeries & { revisions: RevisionSubmission[] } }) {
+  const latest = series.revisions[series.revisions.length - 1].revision_number;
+  const [revisionNumber, setRevisionNumber] = useState(latest);
+  // Follow the newest revision when one is uploaded.
+  useEffect(() => { setRevisionNumber(latest); }, [series.id, latest]);
+  const current = series.revisions.find((r) => r.revision_number === revisionNumber);
+
+  return (
+    <DocumentChatWidget
+      contextKey={`series-${series.id}-revision-${revisionNumber}`}
+      title={`${series.name}: revision ${revisionNumber}`}
+      subtitle={[series.student_name, current?.filename].filter(Boolean).join(' · ') || undefined}
+      headerExtra={series.revisions.length > 1 ? (
+        <label className="flex items-center gap-2">
+          <span className="text-primary-100">Revision</span>
+          <select
+            value={revisionNumber}
+            onChange={(e) => setRevisionNumber(Number(e.target.value))}
+            className="rounded border-0 bg-primary-600 py-0.5 pl-2 pr-7 text-xs text-white focus:ring-2 focus:ring-white"
+          >
+            {[...series.revisions].reverse().map((r) => (
+              <option key={r.revision_number} value={r.revision_number}>
+                {r.revision_number}{r.revision_number === latest ? ' (latest)' : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : undefined}
+      suggestions={revisionNumber > 1 ? [
+        'Which earlier comments are still not addressed?',
+        'What are the most significant changes in this revision?',
+        'Did the changes improve the weakest criterion?',
+        'Is anything worse than in the previous revision?'
+      ] : [
+        'Summarise the main weaknesses to fix in the next revision',
+        'Explain the lowest-scoring criterion with evidence from the text',
+        'Where are claims made without citations?'
+      ]}
+      send={(question, history) => revisionsApi.chat(series.id, { question, history, revision_number: revisionNumber })}
+    />
   );
 }
 

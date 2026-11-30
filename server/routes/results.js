@@ -16,6 +16,7 @@ const { addCommentsToDocx } = require('../services/docxCommenter');
 const { annotatePdfWithIssues, buildReviewIssues, findPhrasePages, reviewAnchorPhrase } = require('../services/pdfAnnotator');
 const { buildHeuristicAnchorsMap, buildIssuesWithAnchors } = require('../services/annotationAnchorService');
 const { normalizeEditedComments } = require('../services/reviewCommentsService');
+const { answerDocumentQuestion } = require('../services/documentChatService');
 
 const router = express.Router();
 const SUPER_ADMIN_EMAIL = (process.env.SUPER_ADMIN_EMAIL || 'kkativu@gmail.com').trim().toLowerCase();
@@ -1878,6 +1879,48 @@ router.get('/analytics/common-issues', requireAuth, async (req, res) => {
 });
 
 // Follow-up chat about a marking result
+/**
+ * Lecturer chat about a marked document: answers come from the document text and its marking
+ * (criterion feedback, detailed comments, corrections, any lecturer override).
+ */
+router.post('/:id/document-chat', requireAuth, requireRoles(['lecturer', 'management']), async (req, res) => {
+  try {
+    const row = rowsOf(await query(
+      `SELECT mr.*, a.filename, a.extracted_text, r.name AS rubric_name, r.total_points AS max_points,
+              mm.custom_feedback, mm.override_total_score
+       FROM marking_results mr
+       JOIN assignments a ON a.id = mr.assignment_id
+       LEFT JOIN rubrics r ON r.id = mr.rubric_id
+       LEFT JOIN marking_result_moderation mm ON mm.result_id = mr.id
+       WHERE mr.id = ? AND mr.user_id = ?`,
+      [req.params.id, req.user.id]
+    ))[0];
+    if (!row) return res.status(404).json({ error: 'Result not found' });
+    const result = mapResultRow(row);
+
+    const { answer, context } = await answerDocumentQuestion({
+      question: req.body?.question,
+      history: req.body?.history,
+      documentText: row.extracted_text || '',
+      filename: row.filename,
+      marking: {
+        rubricName: row.rubric_name,
+        totalScore: row.override_total_score ?? row.total_score,
+        maxPoints: row.max_points,
+        overallFeedback: row.custom_feedback || row.feedback,
+        scores: result.scores,
+        reviewComments: result.review_comments || [],
+        corrections: result.corrections
+      }
+    });
+    res.json({ answer, context });
+  } catch (error) {
+    if (error.status === 400) return res.status(400).json({ error: error.message });
+    console.error('Document chat error:', error);
+    res.status(500).json({ error: 'Failed to answer the question' });
+  }
+});
+
 router.post('/:id/chat', requireAuth, async (req, res) => {
   try {
     const resultId = parseInt(req.params.id, 10);

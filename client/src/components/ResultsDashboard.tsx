@@ -18,6 +18,7 @@ import { DEFAULT_MARKING_LEVEL, EDUCATION_LEVEL_OPTIONS, normalizeEducationLevel
 import FeedbackChatWidget from './FeedbackChatWidget';
 import ReviewCommentsPanel from './ReviewCommentsPanel';
 import EditableFeedback from './EditableFeedback';
+import DocumentChatWidget from './DocumentChatWidget';
 
 type GroupByOption = 'none' | 'rubric' | 'date' | 'folder';
 
@@ -2258,7 +2259,24 @@ const ResultsDashboard: React.FC = () => {
       )}
 
       {/* Floating feedback chat widget — persists regardless of scroll position */}
-      <FeedbackChatWidget selectedResult={selectedResult} />
+      {canModerate ? (
+        selectedResult && (
+          <DocumentChatWidget
+            contextKey={`result-${selectedResult.id}`}
+            title={selectedResult.custom_name || selectedResult.filename || 'Marked document'}
+            subtitle={[selectedResult.student_name, selectedResult.rubric_name].filter(Boolean).join(' · ') || undefined}
+            suggestions={[
+              'Summarise the main strengths and weaknesses',
+              'Explain the lowest-scoring criterion with evidence from the text',
+              'Where are claims made without citations?',
+              ...(selectedResult.review_comments?.length ? ['Which major comments should the student fix first?'] : ['Is the argument consistent from introduction to conclusion?'])
+            ]}
+            send={async (question, history) => (await resultsAPI.documentChat(selectedResult.id, { question, history })).data}
+          />
+        )
+      ) : (
+        <FeedbackChatWidget selectedResult={selectedResult} />
+      )}
 
       {/* Delete Confirmation Modal */}
       {showDeleteConfirm && (
