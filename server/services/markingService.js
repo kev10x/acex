@@ -1433,7 +1433,7 @@ const generateMarkingCore = async (assignmentText, rubric, documentType = null, 
       console.log('Assignment page/frame images:', assignmentImages.length);
     }
     const modelToUse = (imageBased && !combinedMediaMode)
-      ? (selectedProvider === 'openai' ? 'gpt-5.2' : 'claude-3-haiku-20240307')
+      ? aiConfig.getTierModel(selectedProvider, 'large')
       : config.model;
     console.log('Using model:', modelToUse);
     console.log('Max tokens:', config.maxTokens);
@@ -2184,7 +2184,7 @@ JSON format (return ONLY this, no other text):
 
       const skeletonMessages = [{ role: 'user', content: `${skeletonPrompt}\n\nRubric:\n${detailedRubric}\n\nTOTAL: ${totalPoints}` }];
 
-      const skeletonModel = selectedProvider === 'openai' ? 'gpt-5-mini' : 'claude-3-haiku-20240307';
+      const skeletonModel = aiConfig.getTierModel(selectedProvider, selectedProvider === 'openai' ? 'small' : 'fast');
       const skeletonResult = await aiService.createCompletionWithRetry({
         provider: selectedProvider,
         model: skeletonModel,

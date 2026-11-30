@@ -601,7 +601,7 @@ async function describeImageWithVision(buffer, mimeType) {
 
   const result = await aiService.createCompletionWithRetry({
     provider: 'anthropic',
-    model: cfg.anthropic?.model || 'claude-3-haiku-20240307',
+    model: cfg.model,
     temperature: 0.1,
     maxTokens: cfg.anthropic?.maxTokens || 300,
     messages: [

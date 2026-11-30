@@ -543,7 +543,7 @@ async function inferSuggestedSectionsWithAI(rawText, heuristicResult = null) {
   if (!provider) return null;
 
   const taskCfg = aiConfig.getTaskConfig('contentGeneration', provider);
-  const model = taskCfg?.model || (provider === 'openai' ? 'gpt-4o-mini' : 'claude-3-5-haiku-20241022');
+  const model = taskCfg?.model || aiConfig.getTierModel(provider, 'fast');
   const preview = String(rawText || '').slice(0, 14000);
   if (!preview.trim()) return null;
 

@@ -8,6 +8,18 @@ const OpenAI = require('openai');
 const Anthropic = require('@anthropic-ai/sdk');
 const aiConfig = require('../config/ai-config');
 
+// Claude models before 4.7 (Claude 3.x, and Opus/Sonnet/Haiku 4.0-4.6) accept temperature;
+// later ones (Opus 4.7/4.8/5.x, Sonnet 5.x, Haiku 5.x, Fable, Mythos) return a 400 for it.
+function anthropicAcceptsTemperature(model) {
+  const id = String(model || '').replace(/^anthropic\./, '');
+  if (/^claude-3/.test(id)) return true;
+  const match = /^claude-(?:opus|sonnet|haiku)-(\d+)(?:-(\d+))?/.exec(id);
+  if (!match) return false;
+  const major = Number(match[1]);
+  const minor = match[2] && match[2].length <= 2 ? Number(match[2]) : 0;
+  return major < 4 || (major === 4 && minor <= 6);
+}
+
 class AIService {
   constructor() {
     // Initialize OpenAI client
@@ -259,13 +271,18 @@ class AIService {
         return { role: 'user', content: [{ type: 'text', text: m.content }] };
       });
 
-    const message = await this.anthropic.messages.create({
+    const params = {
       model,
       max_tokens: maxTokens,
-      temperature,
       system: systemMessage ? systemMessage.content : undefined,
       messages: conversationMessages
-    });
+    };
+    // Claude 4.7 and later reject sampling parameters; earlier models still take temperature.
+    if (temperature != null && anthropicAcceptsTemperature(model)) params.temperature = temperature;
+
+    // Streamed, then awaited as one message: the SDK refuses non-streaming requests whose
+    // max_tokens could take over 10 minutes (marking asks for up to 32k tokens).
+    const message = await this.anthropic.messages.stream(params).finalMessage();
 
     // Extract text content from Anthropic's response
     // Anthropic returns content as an array of text blocks

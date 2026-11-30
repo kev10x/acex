@@ -2604,6 +2604,7 @@ export interface RevisionComparison {
   key_remaining_issue: string;
   previous_feedback?: RevisionFeedbackCheck[];
   changes?: RevisionChanges;
+  analysis_failed?: boolean;
 }
 
 export interface RevisionScore {
@@ -2646,6 +2647,12 @@ export interface RevisionSeriesListItem extends RevisionSeries {
 }
 
 export const revisionsApi = {
+  // Compare a revision with the previous one again (e.g. after a failed comparison).
+  compareAgain: async (seriesId: number, revisionNumber: number) => {
+    const response = await api.post<{ success: boolean; comparison: RevisionComparison }>(`/revisions/${seriesId}/revisions/${revisionNumber}/compare`);
+    return response.data;
+  },
+
   // Lecturers: questions about one revision (latest when revision_number is omitted).
   chat: async (seriesId: number, data: { question: string; history?: Array<{ role: string; content: string }>; revision_number?: number }) => {
     const response = await api.post<DocumentChatReply>(`/revisions/${seriesId}/chat`, data);
