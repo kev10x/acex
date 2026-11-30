@@ -1019,24 +1019,35 @@ Respond with ONLY a JSON object:
       model: config.model,
       messages: [{ role: "user", content: detectionPrompt }],
       temperature: 0.1,
-      maxTokens: 150
+      maxTokens: 150,
+      ...(config.provider === 'openai' || config.provider === 'ollama' ? { response_format: { type: 'json_object' } } : {})
     });
 
-    const response = aiResult.content.trim();
-    let cleanResponse = response;
-    if (cleanResponse.startsWith('```json')) {
-      cleanResponse = cleanResponse.replace(/^```json\s*/, '').replace(/\s*```$/, '');
-    } else if (cleanResponse.startsWith('```')) {
-      cleanResponse = cleanResponse.replace(/^```\s*/, '').replace(/\s*```$/, '');
-    }
-
-    const result = JSON.parse(cleanResponse);
+    const content = String(aiResult?.content || '').trim();
+    if (!content) throw new Error('empty reply');
+    const result = parseAiJsonResponse(content).parsed;
+    const detected = String(result?.document_type || '').trim().toLowerCase();
+    if (!DETECTABLE_DOCUMENT_TYPES.includes(detected)) throw new Error(`unexpected document type "${detected}"`);
     console.log('🔍 Document type detection result:', result);
-    return result.document_type || 'treatise';
+    return detected;
   } catch (error) {
-    console.warn('Document type detection failed, defaulting to treatise:', error.message);
-    return 'treatise';
+    const guess = guessDocumentType(documentText);
+    console.warn(`Document type detection failed (${error.message}); using "${guess}" from the document's length and wording.`);
+    return guess;
   }
+};
+
+const DETECTABLE_DOCUMENT_TYPES = ['question_paper', 'treatise', 'assignment', 'thesis', 'report', 'proposal'];
+
+// Fallback when the AI cannot say: only long documents that call themselves a thesis,
+// dissertation or treatise (or are very long) are treated as one; anything else is an assignment.
+const guessDocumentType = (documentText) => {
+  const text = String(documentText || '');
+  const opening = text.slice(0, 8000).toLowerCase();
+  const callsItself = /\b(thesis|dissertation|treatise|mini-dissertation)\b/.test(opening);
+  if (callsItself && /\b(doctor of philosophy|phd|d\.phil|doctoral)\b/.test(opening) && text.length > 60000) return 'thesis';
+  if ((callsItself && text.length > 60000) || text.length > 200000) return 'treatise';
+  return 'assignment';
 };
 
 // ---------------------------------------------------------------------------
@@ -2378,5 +2389,6 @@ module.exports = {
   extractFirstJsonObject,
   detectMemo,
   detectDocumentType,
+  guessDocumentType,
   MARKING_SCHEMA
 };

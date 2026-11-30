@@ -8,6 +8,16 @@ const OpenAI = require('openai');
 const Anthropic = require('@anthropic-ai/sdk');
 const aiConfig = require('../config/ai-config');
 
+// OpenAI reasoning models (gpt-5*, o1/o3/o4) spend part of max_completion_tokens on hidden
+// reasoning; a small limit (e.g. 150 for a one-line JSON answer) is used up before any text,
+// leaving an empty reply. Give them room: only the tokens actually used are billed.
+const OPENAI_REASONING_MIN_TOKENS = 6000;
+function openAICompletionTokenLimit(model, maxTokens) {
+  const isReasoningModel = /^(gpt-5|o[134])(\b|[-.])/i.test(String(model || ''));
+  if (!isReasoningModel) return maxTokens;
+  return Math.max(Number(maxTokens) || 0, OPENAI_REASONING_MIN_TOKENS);
+}
+
 // Claude models before 4.7 (Claude 3.x, and Opus/Sonnet/Haiku 4.0-4.6) accept temperature;
 // later ones (Opus 4.7/4.8/5.x, Sonnet 5.x, Haiku 5.x, Fable, Mythos) return a 400 for it.
 function anthropicAcceptsTemperature(model) {
@@ -118,7 +128,7 @@ class AIService {
       model,
       messages,
       temperature: safeTemperature,
-      max_completion_tokens: maxTokens,
+      max_completion_tokens: openAICompletionTokenLimit(model, maxTokens),
       user
     };
 
@@ -434,4 +444,5 @@ class AIService {
 
 // Export singleton instance
 module.exports = new AIService();
+module.exports.openAICompletionTokenLimit = openAICompletionTokenLimit;
 
