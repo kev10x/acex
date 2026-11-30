@@ -733,6 +733,8 @@ export interface IntegritySettings {
   right_click: 'log' | 'block';
   screenshots: 'log' | 'block';
   shuffle_questions: boolean;
+  /** Short on-screen warnings to the student when a monitored action is recorded (default on). */
+  warn_students?: boolean;
   webcam: 'off' | 'snapshots' | 'video';
   webcam_required: boolean;
   allowed_ip_ranges: string[];

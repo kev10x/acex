@@ -156,3 +156,13 @@ test('screenshot keys: one press is noted, repeats and screenshot-then-leave cou
   assert.equal(svc.normalizeSettings({ enabled: true, preset: 'exam' }).screenshots, 'block');
   assert.equal(svc.normalizeSettings({ enabled: true, preset: 'test' }).screenshots, 'log');
 });
+
+test('student warnings are on by default (also for settings saved before the option existed) and can be turned off', () => {
+  const integrity = require('./assessmentIntegrityService');
+  for (const preset of ['quiz', 'test', 'exam', 'custom']) {
+    assert.equal(integrity.normalizeSettings({ enabled: true, preset }).warn_students, true, preset);
+  }
+  assert.equal(integrity.parseStoredSettings(JSON.stringify({ enabled: true, preset: 'exam', copy_paste: 'block' })).warn_students, true);
+  assert.equal(integrity.normalizeSettings({ enabled: true, preset: 'exam', warn_students: false }).warn_students, false);
+  assert.equal(integrity.normalizeSettings({ enabled: true, preset: 'exam', warn_students: 'no' }).warn_students, true, 'only a real boolean changes it');
+});

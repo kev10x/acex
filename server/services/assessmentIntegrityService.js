@@ -16,7 +16,8 @@ const PRESETS = {
     copy_paste: 'log',
     right_click: 'log',
     screenshots: 'log',
-    shuffle_questions: false
+    shuffle_questions: false,
+    warn_students: true
   },
   test: {
     require_fullscreen: true,
@@ -24,7 +25,8 @@ const PRESETS = {
     copy_paste: 'log',
     right_click: 'log',
     screenshots: 'log',
-    shuffle_questions: true
+    shuffle_questions: true,
+    warn_students: true
   },
   exam: {
     require_fullscreen: true,
@@ -32,7 +34,8 @@ const PRESETS = {
     copy_paste: 'block',
     right_click: 'block',
     screenshots: 'block',
-    shuffle_questions: true
+    shuffle_questions: true,
+    warn_students: true
   }
 };
 
@@ -117,6 +120,8 @@ const normalizeSettings = (input) => {
     right_click: pick('right_click', ['log', 'block']),
     screenshots: pick('screenshots', ['log', 'block']),
     shuffle_questions: bool('shuffle_questions'),
+    // Short on-screen warnings to the student when a monitored action is recorded.
+    warn_students: bool('warn_students'),
     // Webcam is never part of a preset: it is switched on deliberately, and only where the
     // organisation has accepted the POPIA terms (enforced by webcamPolicyService).
     webcam: ['off', 'snapshots', 'video'].includes(input.webcam) ? input.webcam : 'off',
