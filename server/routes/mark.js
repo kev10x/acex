@@ -1508,6 +1508,160 @@ router.get('/history/compare/:result_id1/:result_id2', requireAuth, async (req, 
   }
 });
 
+// ---------------------------------------------------------------------------
+// Background marking jobs
+//
+// Marking a long document (or a batch) takes minutes, longer than the web proxy waits (it
+// answers 502 Proxy Error). POST /mark/jobs starts the same marking as POST /mark/single or
+// /mark/multiple, returns a job id at once, and the client polls GET /mark/jobs/:id for the
+// result. Job state lives in the database, so polling works whichever server process answers.
+// ---------------------------------------------------------------------------
+
+const { v4: uuidv4 } = require('uuid');
+
+const MARKING_JOB_ROUTES = { single: '/single', multiple: '/multiple' };
+const runningMarkingJobs = new Map();
+const PROCESS_STARTED_AT = new Date();
+let markingJobsTidied = false;
+const jobRows = (result) => (Array.isArray(result) ? result : (result?.rows || []));
+const isMySQLDb = () => (process.env.DATABASE_URL || '').startsWith('mysql');
+
+const markingRouteHandler = (path) => {
+  const layer = router.stack.find((l) => l.route && l.route.path === path && l.route.methods.post);
+  return layer.route.stack[layer.route.stack.length - 1].handle;
+};
+
+// Jobs left 'processing' by an earlier server process were interrupted; old jobs are removed.
+const tidyMarkingJobs = async () => {
+  if (markingJobsTidied) return;
+  markingJobsTidied = true;
+  try {
+    await query(
+      "UPDATE marking_jobs SET status = 'failed', error_message = ? WHERE status = 'processing' AND created_at < ?",
+      ['Marking was interrupted because the server restarted. Please mark it again.', PROCESS_STARTED_AT]
+    );
+    await query('DELETE FROM marking_jobs WHERE created_at < ?', [new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)]);
+  } catch (error) {
+    console.warn('Could not tidy marking jobs:', error.message);
+  }
+};
+
+// Run the marking route's own handler with a stand-in request and response.
+const runMarkingJob = async ({ id, kind, body, user }) => {
+  const jobRequest = {
+    body, user, params: {}, query: {}, headers: {},
+    aborted: false,
+    socket: { destroyed: false },
+    on() {}, once() {}, get() { return undefined; }
+  };
+  const outcome = await new Promise((resolve) => {
+    let statusCode = 200;
+    const jobResponse = {
+      headersSent: false,
+      status(code) { statusCode = code; return this; },
+      json(payload) { this.headersSent = true; resolve({ statusCode, payload }); return this; },
+      send(payload) { return this.json(payload); },
+      setHeader() {}, set() { return this; }
+    };
+    // Cancelling sets a flag in the database; the handler sees it as a client that went away.
+    const cancelWatch = setInterval(async () => {
+      try {
+        const row = jobRows(await query('SELECT cancel_requested FROM marking_jobs WHERE id = ?', [id]))[0];
+        if (row && (row.cancel_requested === true || Number(row.cancel_requested) === 1)) {
+          jobRequest.aborted = true;
+          jobRequest.socket.destroyed = true;
+        }
+      } catch (error) { /* try again next time */ }
+    }, 3000);
+    Promise.resolve()
+      .then(() => markingRouteHandler(MARKING_JOB_ROUTES[kind])(jobRequest, jobResponse))
+      .catch((error) => resolve({ statusCode: 500, payload: { error: error.message || 'Marking failed' } }))
+      .finally(() => {
+        clearInterval(cancelWatch);
+        if (!jobResponse.headersSent) resolve({ statusCode: 500, payload: { error: 'Marking finished without a result' } });
+      });
+  });
+
+  const { statusCode, payload } = outcome;
+  const status = statusCode === 499 ? 'cancelled' : statusCode < 400 ? 'completed' : 'failed';
+  const errorMessage = status === 'completed' ? null : String(payload?.error || payload?.message || 'Marking failed').slice(0, 2000);
+  try {
+    await query(
+      'UPDATE marking_jobs SET status = ?, http_status = ?, response_json = ?, error_message = ? WHERE id = ?',
+      [status, statusCode, JSON.stringify(payload ?? null), errorMessage, id]
+    );
+  } catch (error) {
+    console.error(`Could not save marking job ${id}:`, error.message);
+  }
+};
+
+// POST /mark/jobs — { kind: 'single' | 'multiple', ...the same body as /mark/single or /mark/multiple }
+router.post('/jobs', requireAuth, async (req, res) => {
+  try {
+    await tidyMarkingJobs();
+    const { kind, ...body } = req.body || {};
+    if (!MARKING_JOB_ROUTES[kind]) return res.status(400).json({ error: 'kind must be "single" or "multiple"' });
+    const id = uuidv4();
+    await query(
+      'INSERT INTO marking_jobs (id, user_id, kind, status, cancel_requested) VALUES (?, ?, ?, ?, ?)',
+      [id, req.user.id, kind, 'processing', isMySQLDb() ? 0 : false]
+    );
+    const promise = runMarkingJob({ id, kind, body, user: req.user })
+      .catch((error) => console.error(`Marking job ${id} failed:`, error))
+      .finally(() => runningMarkingJobs.delete(id));
+    runningMarkingJobs.set(id, promise);
+    res.status(202).json({ success: true, job_id: id, status: 'processing' });
+  } catch (error) {
+    console.error('Start marking job error:', error);
+    res.status(500).json({ error: 'Failed to start marking' });
+  }
+});
+
+// GET /mark/jobs/:id — status, and the marking response once finished.
+router.get('/jobs/:id', requireAuth, async (req, res) => {
+  try {
+    await tidyMarkingJobs();
+    const row = jobRows(await query(
+      'SELECT id, kind, status, http_status, response_json, error_message, created_at, updated_at FROM marking_jobs WHERE id = ? AND user_id = ?',
+      [String(req.params.id).slice(0, 36), req.user.id]
+    ))[0];
+    if (!row) return res.status(404).json({ error: 'Marking job not found' });
+    let response = null;
+    if (row.response_json) {
+      try { response = JSON.parse(row.response_json); } catch (error) { response = null; }
+    }
+    res.json({
+      job_id: row.id,
+      kind: row.kind,
+      status: row.status,
+      http_status: row.http_status,
+      error_message: row.error_message,
+      response,
+      created_at: row.created_at,
+      updated_at: row.updated_at
+    });
+  } catch (error) {
+    console.error('Get marking job error:', error);
+    res.status(500).json({ error: 'Failed to read the marking job' });
+  }
+});
+
+// POST /mark/jobs/:id/cancel — stop at the next safe point (results already saved are kept).
+router.post('/jobs/:id/cancel', requireAuth, async (req, res) => {
+  try {
+    await query(
+      "UPDATE marking_jobs SET cancel_requested = ? WHERE id = ? AND user_id = ? AND status = 'processing'",
+      [isMySQLDb() ? 1 : true, String(req.params.id).slice(0, 36), req.user.id]
+    );
+    res.status(202).json({ success: true });
+  } catch (error) {
+    console.error('Cancel marking job error:', error);
+    res.status(500).json({ error: 'Failed to cancel marking' });
+  }
+});
+
 module.exports = router;
 module.exports.generateMarking = generateMarking;
+// Wait for background marking jobs (tests).
+module.exports.waitForMarkingJobs = () => Promise.all(Array.from(runningMarkingJobs.values()));
 module.exports.parseMarkingResponsePayload = parseMarkingResponsePayload;

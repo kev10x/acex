@@ -452,6 +452,54 @@ export const rubricsAPI = {
 export type MarkingOutputType = 'annotate' | 'report' | 'word_comments';
 export type MarkingAssessmentType = 'assignment' | 'test' | 'exam' | 'code' | 'project_proposal' | 'treatise' | 'thesis';
 
+// Marking runs as a background job on the server (a long document or batch takes longer than
+// the web proxy waits). This starts the job and polls until it finishes, then resolves with the
+// same { data, status } as a direct request, or rejects like axios does: an error with
+// `response.status` / `response.data` for a failed marking, or code ERR_CANCELED when the
+// signal aborts (the server is told to stop).
+const MARKING_POLL_MS = 3000;
+const MARKING_MAX_POLL_FAILURES = 10;
+
+const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve) => {
+  const timer = setTimeout(resolve, ms);
+  signal?.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+});
+
+const canceledError = () => Object.assign(new Error('Marking was cancelled'), { name: 'CanceledError', code: 'ERR_CANCELED' });
+
+export async function runMarkingJob(kind: 'single' | 'multiple', data: Record<string, unknown>, signal?: AbortSignal, pollMs = MARKING_POLL_MS) {
+  if (signal?.aborted) throw canceledError();
+  const started = await api.post<{ job_id: string }>('/mark/jobs', { kind, ...data }, { signal });
+  const jobId = started.data.job_id;
+  let pollFailures = 0;
+  for (;;) {
+    if (signal?.aborted) {
+      api.post(`/mark/jobs/${jobId}/cancel`).catch(() => { /* best effort */ });
+      throw canceledError();
+    }
+    await sleep(pollMs, signal);
+    if (signal?.aborted) continue;
+    let job: { status: string; http_status: number | null; response: any; error_message: string | null };
+    try {
+      job = (await api.get(`/mark/jobs/${jobId}`)).data;
+      pollFailures = 0;
+    } catch (error: any) {
+      // A brief network or proxy hiccup should not lose a marking that is still running.
+      if (error?.response?.status === 404 || ++pollFailures > MARKING_MAX_POLL_FAILURES) throw error;
+      continue;
+    }
+    if (job.status === 'processing') continue;
+    const status = job.http_status ?? (job.status === 'completed' ? 200 : 500);
+    const body = job.response ?? { error: job.error_message || 'Marking failed' };
+    if (job.status === 'completed') return { data: body, status };
+    if (job.status === 'cancelled') throw Object.assign(canceledError(), { response: { status: 499, data: body } });
+    throw Object.assign(new Error(job.error_message || body?.error || 'Marking failed'), {
+      isAxiosError: true,
+      response: { status, data: body }
+    });
+  }
+}
+
 export const markingAPI = {
   markSingle: (data: {
     assignment_id: number;
@@ -466,7 +514,7 @@ export const markingAPI = {
     feedback_type?: 'standard' | 'prescriptive' | 'reflective' | 'critical' | 'genie';
     feedback_verbosity?: 'brief' | 'standard' | 'comprehensive';
     criterion_feedback_types?: Record<string, string> | null;
-  }) => api.post('/mark/single', data),
+  }, signal?: AbortSignal) => runMarkingJob('single', data, signal),
 
   markMultiple: (data: {
     assignment_ids: number[];
@@ -482,7 +530,7 @@ export const markingAPI = {
     feedback_verbosity?: 'brief' | 'standard' | 'comprehensive';
     criterion_feedback_types?: Record<string, string> | null;
     marking_order?: MarkingOrder;
-  }, signal?: AbortSignal) => api.post('/mark/multiple', data, { signal }),
+  }, signal?: AbortSignal) => runMarkingJob('multiple', data, signal),
 
   markManual: (data: {
     assignment_id: number;
