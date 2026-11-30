@@ -1018,6 +1018,23 @@ const initDatabase = async () => {
           await query(`ALTER TABLE marking_results ADD COLUMN language_errors JSON`);
         }
 
+        // Background marking jobs (marking takes longer than the web proxy waits)
+        await query(`
+          CREATE TABLE IF NOT EXISTS marking_jobs (
+            id VARCHAR(36) PRIMARY KEY,
+            user_id INT NOT NULL,
+            kind VARCHAR(20) NOT NULL,
+            status VARCHAR(20) NOT NULL DEFAULT 'processing',
+            http_status INT NULL,
+            response_json LONGTEXT NULL,
+            error_message TEXT NULL,
+            cancel_requested TINYINT(1) NOT NULL DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            INDEX idx_marking_jobs_user (user_id, created_at)
+          )
+        `);
+
         // Detailed review comments (treatise, thesis, dissertation)
         const reviewCommentsCheck = await query(`
           SELECT COUNT(*) as count
@@ -2833,6 +2850,22 @@ const initDatabase = async () => {
           await query(`ALTER TABLE marking_results ADD COLUMN language_errors JSONB`);
         }
 
+        // Background marking jobs (marking takes longer than the web proxy waits)
+        await query(`
+          CREATE TABLE IF NOT EXISTS marking_jobs (
+            id VARCHAR(36) PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            kind VARCHAR(20) NOT NULL,
+            status VARCHAR(20) NOT NULL DEFAULT 'processing',
+            http_status INTEGER NULL,
+            response_json TEXT NULL,
+            error_message TEXT NULL,
+            cancel_requested BOOLEAN NOT NULL DEFAULT FALSE,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+          )
+        `);
+        await query(`CREATE INDEX IF NOT EXISTS idx_marking_jobs_user ON marking_jobs (user_id, created_at)`);
         // Detailed review comments (treatise, thesis, dissertation)
         await query(`ALTER TABLE marking_results ADD COLUMN IF NOT EXISTS review_comments JSONB`);
         // Revision tracker: 'full' marking or an 'editing' check (language only)
