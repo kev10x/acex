@@ -210,6 +210,13 @@ module.exports = {
       anthropic: { model: taskModel('anthropic', 'documentChat', 'small'), maxTokens: 1500, temperature: 0.3 },
       ollama: { model: process.env.OLLAMA_MODEL || 'llama3.2', maxTokens: 1500, temperature: 0.3 }
     },
+    // Copy-editing check (spelling, grammar, punctuation, referencing) on revisions, part by part.
+    editingCheck: {
+      // Room for hidden reasoning on OpenAI reasoning models plus a long list of issues.
+      openai: { model: taskModel('openai', 'editingCheck', 'small'), maxTokens: 16000, temperature: 0.1 },
+      anthropic: { model: taskModel('anthropic', 'editingCheck', 'small'), maxTokens: 8000, temperature: 0.1 },
+      ollama: { model: process.env.OLLAMA_MODEL || 'llama3.2', maxTokens: 4000, temperature: 0.1 }
+    },
     anchorExtraction: {
       openai: { model: taskModel('openai', 'anchorExtraction', 'fast'), maxTokens: 250, temperature: 0.1 },
       anthropic: { model: taskModel('anthropic', 'anchorExtraction', 'fast'), maxTokens: 250, temperature: 0.1 },

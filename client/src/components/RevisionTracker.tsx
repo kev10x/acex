@@ -13,11 +13,14 @@ import {
   XCircle
 } from 'lucide-react';
 import ReviewCommentsPanel from './ReviewCommentsPanel';
+import { EditingComparisonPanel, EditingIssuesPanel } from './EditingIssuesPanel';
 import DocumentChatWidget from './DocumentChatWidget';
 import {
   revisionsApi,
   type RevisionChanges,
   type RevisionComparison,
+  type EditingComparison,
+  type RevisionCheckType,
   type RevisionFeedbackCheck,
   type RevisionSeriesListItem,
   type RevisionSubmission,
@@ -329,16 +332,28 @@ function RevisionCard({
 }) {
   // Revision 2+ can always be compared again by staff, also when the comparison failed outright.
   const canCompare = revision.revision_number > 1 && Boolean(onRecompare);
-  const [activeTab, setActiveTab] = useState<'scores' | 'feedback' | 'comments' | 'comparison' | 'changes'>('scores');
+  // An editing check has language issues only: no rubric scores, progress or criterion comparison.
+  const isEditing = revision.check_type === 'editing';
+  const editingComparison = isEditing ? (revision.comparison as unknown as EditingComparison | null) : null;
+  const fullComparison = isEditing ? null : revision.comparison;
+  const issues = revision.language_errors || [];
+  const [activeTab, setActiveTab] = useState<'scores' | 'feedback' | 'comments' | 'comparison' | 'changes' | 'editing'>(isEditing ? 'editing' : 'scores');
   const hasComments = Boolean(revision.review_comments && revision.review_comments.length > 0);
-  const tabs = [
-    'scores',
-    'feedback',
-    ...(hasComments ? ['comments'] : []),
-    ...(revision.comparison || canCompare ? ['comparison'] : []),
-    ...(revision.comparison?.changes ? ['changes'] : [])
-  ] as const;
-  const tabLabel: Record<string, string> = { comments: 'Detailed comments', comparison: 'Vs. Previous', changes: 'Changes' };
+  const tabs = isEditing
+    ? ['editing', ...(revision.comparison || canCompare ? ['comparison'] : [])]
+    : [
+      'scores',
+      'feedback',
+      ...(hasComments ? ['comments'] : []),
+      ...(fullComparison || canCompare ? ['comparison'] : []),
+      ...(fullComparison?.changes ? ['changes'] : [])
+    ];
+  const tabLabel: Record<string, string> = {
+    comments: 'Detailed comments',
+    comparison: 'Vs. Previous',
+    changes: 'Changes',
+    editing: `Editing issues (${issues.length})`
+  };
 
   return (
     <div className="border border-gray-200 rounded-xl overflow-hidden">
@@ -357,16 +372,27 @@ function RevisionCard({
             <span className="text-xs text-gray-400">
               {new Date(revision.uploaded_at).toLocaleDateString()}
             </span>
-            {revision.revision_number === 1 && (
+            {isEditing ? (
+              <span className="text-xs bg-sky-100 text-sky-800 rounded px-1.5 py-0.5">editing check</span>
+            ) : revision.revision_number === 1 && (
               <span className="text-xs bg-gray-100 text-gray-500 rounded px-1.5 py-0.5">baseline</span>
             )}
           </div>
-          <div className="mt-1 w-48">
-            <ProgressBar score={revision.progress_score} baseline={revision.revision_number > 1 ? baseline : undefined} />
-          </div>
+          {isEditing ? (
+            <p className="mt-1 text-xs text-gray-500">
+              {issues.length} issue{issues.length === 1 ? '' : 's'}
+              {editingComparison ? ` · ${editingComparison.corrected} of ${editingComparison.previous_total} earlier issues corrected` : ''}
+            </p>
+          ) : (
+            <div className="mt-1 w-48">
+              <ProgressBar score={revision.progress_score ?? 0} baseline={revision.revision_number > 1 ? baseline : undefined} />
+            </div>
+          )}
         </div>
         <div className="text-right flex-shrink-0 mr-2">
-          <span className="text-sm font-semibold text-gray-700">{revision.total_score}/{totalPoints}</span>
+          <span className="text-sm font-semibold text-gray-700">
+            {isEditing ? `${issues.length} issue${issues.length === 1 ? '' : 's'}` : `${revision.total_score ?? 0}/${totalPoints}`}
+          </span>
         </div>
         {isExpanded ? <ChevronDown className="w-4 h-4 text-gray-400" /> : <ChevronRight className="w-4 h-4 text-gray-400" />}
       </button>
@@ -389,8 +415,17 @@ function RevisionCard({
             ))}
           </div>
           <div className="p-4 bg-white">
+            {activeTab === 'editing' && (
+              <EditingIssuesPanel issues={issues} title={`Revision ${revision.revision_number}${revision.filename ? ` – ${revision.filename}` : ''}: editing issues`} />
+            )}
+            {activeTab === 'comparison' && editingComparison && (
+              <EditingComparisonPanel
+                comparison={editingComparison}
+                footer={canCompare && onRecompare ? <div className="border-t border-gray-100 pt-3"><RecompareButton onRecompare={onRecompare} /></div> : undefined}
+              />
+            )}
             {activeTab === 'scores' && (
-              <ScoreTable scores={revision.scores} totalScore={revision.total_score} totalPoints={totalPoints} />
+              <ScoreTable scores={revision.scores} totalScore={revision.total_score ?? 0} totalPoints={totalPoints} />
             )}
             {activeTab === 'feedback' && (
               <p className="text-sm text-gray-700 leading-relaxed whitespace-pre-wrap">
@@ -400,8 +435,8 @@ function RevisionCard({
             {activeTab === 'comments' && revision.review_comments && (
               <ReviewCommentsPanel comments={revision.review_comments} title={`Revision ${revision.revision_number}${revision.filename ? ` – ${revision.filename}` : ''}`} />
             )}
-            {activeTab === 'comparison' && revision.comparison && (
-              <ComparisonPanel comparison={revision.comparison} onRecompare={canCompare ? onRecompare : undefined} />
+            {activeTab === 'comparison' && fullComparison && (
+              <ComparisonPanel comparison={fullComparison} onRecompare={canCompare ? onRecompare : undefined} />
             )}
             {activeTab === 'comparison' && !revision.comparison && onRecompare && (
               <div className="space-y-2 text-sm text-gray-700">
@@ -409,8 +444,8 @@ function RevisionCard({
                 <RecompareButton onRecompare={onRecompare} />
               </div>
             )}
-            {activeTab === 'changes' && revision.comparison?.changes && (
-              <ChangesPanel changes={revision.comparison.changes} />
+            {activeTab === 'changes' && fullComparison?.changes && (
+              <ChangesPanel changes={fullComparison.changes} />
             )}
           </div>
         </div>
@@ -431,7 +466,7 @@ function SeriesDetail({
   onRecompare
 }: {
   series: RevisionSeries & { revisions: RevisionSubmission[] };
-  onUpload: (file: File) => void;
+  onUpload: (file: File, checkType: RevisionCheckType) => void;
   onBack: () => void;
   uploading: boolean;
   uploadError: string | null;
@@ -450,15 +485,18 @@ function SeriesDetail({
     });
   };
 
-  const baseline = series.revisions[0]?.progress_score;
-  const latest = series.revisions[series.revisions.length - 1]?.progress_score ?? 0;
-  const delta = series.revisions.length > 1 ? latest - (baseline ?? 0) : null;
+  // Progress comes from fully marked revisions; editing checks have no score.
+  const marked = series.revisions.filter((r) => r.check_type !== 'editing' && r.progress_score != null);
+  const baseline = marked[0]?.progress_score ?? undefined;
+  const latest = marked[marked.length - 1]?.progress_score ?? 0;
+  const delta = marked.length > 1 ? latest - (baseline ?? 0) : null;
+  const [checkType, setCheckType] = useState<RevisionCheckType>('full');
 
   const handleDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault();
     const file = e.dataTransfer.files[0];
-    if (file) onUpload(file);
-  }, [onUpload]);
+    if (file) onUpload(file, checkType);
+  }, [onUpload, checkType]);
 
   return (
     <div className="flex flex-col gap-4">
@@ -472,7 +510,11 @@ function SeriesDetail({
           <p className="text-sm text-gray-500">{series.student_name} · {series.rubric_name}</p>
         </div>
         <div className="text-right">
-          <div className="text-2xl font-bold text-gray-900">{latest.toFixed(1)}%</div>
+          {marked.length > 0 ? (
+            <div className="text-2xl font-bold text-gray-900">{latest.toFixed(1)}%</div>
+          ) : (
+            <div className="text-sm text-gray-500">No marked revisions yet</div>
+          )}
           {delta !== null && (
             <div className={`text-sm font-semibold ${delta >= 0 ? 'text-emerald-600' : 'text-red-500'}`}>
               {delta >= 0 ? '+' : ''}{delta.toFixed(1)}% since v1
@@ -482,7 +524,36 @@ function SeriesDetail({
       </div>
 
       {/* Overall progress bar */}
-      <ProgressBar score={latest} baseline={baseline} />
+      {marked.length > 0 && <ProgressBar score={latest} baseline={baseline} />}
+
+      {/* What to do with the next upload — staff only */}
+      {!readOnly && (
+        <div role="radiogroup" aria-label="Check to run on the next upload" className="flex flex-wrap gap-2 text-sm">
+          {([
+            ['full', 'Full marking', 'Marks against the rubric and compares with the previous marking'],
+            ['editing', 'Editing check only', 'Spelling, grammar, punctuation and referencing, listed by chapter; no marks']
+          ] as const).map(([value, label, hint]) => (
+            <label
+              key={value}
+              className={`flex min-w-[14rem] flex-1 cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 ${checkType === value ? 'border-primary-500 bg-primary-50' : 'border-gray-200 hover:bg-gray-50'}`}
+            >
+              <input
+                type="radio"
+                name="revision-check-type"
+                value={value}
+                checked={checkType === value}
+                onChange={() => setCheckType(value)}
+                disabled={uploading}
+                className="mt-0.5 text-primary-600 focus:ring-primary-500"
+              />
+              <span>
+                <span className="block font-medium text-gray-800">{label}</span>
+                <span className="block text-xs text-gray-500">{hint}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      )}
 
       {/* Upload drop zone — staff only */}
       {!readOnly && (
@@ -497,17 +568,21 @@ function SeriesDetail({
             type="file"
             accept=".pdf,.doc,.docx,.txt"
             className="hidden"
-            onChange={e => { const f = e.target.files?.[0]; if (f) onUpload(f); e.target.value = ''; }}
+            onChange={e => { const f = e.target.files?.[0]; if (f) onUpload(f, checkType); e.target.value = ''; }}
           />
           {uploading ? (
             <div className="flex flex-col items-center gap-2">
               <Loader2 className="w-7 h-7 text-primary-500 animate-spin" />
-              <p className="text-sm text-gray-500">Marking revision… this may take a moment</p>
+              <p className="text-sm text-gray-500">
+                {checkType === 'editing' ? 'Checking spelling, grammar and referencing… this may take a few minutes for a long document' : 'Marking revision… this may take a moment'}
+              </p>
             </div>
           ) : (
             <div className="flex flex-col items-center gap-2">
               <Upload className="w-7 h-7 text-gray-400" />
-              <p className="text-sm font-medium text-gray-600">Drop a new revision here or click to browse</p>
+              <p className="text-sm font-medium text-gray-600">
+                {checkType === 'editing' ? 'Drop a revision here for an editing check, or click to browse' : 'Drop a new revision here or click to browse'}
+              </p>
               <p className="text-xs text-gray-400">PDF, DOCX, DOC, TXT</p>
             </div>
           )}
@@ -577,7 +652,12 @@ function RevisionChat({ series }: { series: RevisionSeries & { revisions: Revisi
           </select>
         </label>
       ) : undefined}
-      suggestions={revisionNumber > 1 ? [
+      suggestions={current?.check_type === 'editing' ? [
+        'Which chapter has the most errors?',
+        'List the referencing errors',
+        'Which earlier errors are still not fixed?',
+        'Are there patterns in the grammar mistakes?'
+      ] : revisionNumber > 1 ? [
         'Which earlier comments are still not addressed?',
         'What are the most significant changes in this revision?',
         'Did the changes improve the weakest criterion?',
@@ -844,12 +924,12 @@ export default function RevisionTracker({ readOnly = false }: { readOnly?: boole
     handleSelectSeries(data.series.id);
   };
 
-  const handleUploadRevision = async (file: File) => {
+  const handleUploadRevision = async (file: File, checkType: RevisionCheckType = 'full') => {
     if (!selectedSeriesId) return;
     setUploading(true);
     setUploadError(null);
     try {
-      await revisionsApi.uploadRevision(selectedSeriesId, file);
+      await revisionsApi.uploadRevision(selectedSeriesId, file, undefined, checkType);
       await loadList();
       await loadDetail(selectedSeriesId);
     } catch (err) {

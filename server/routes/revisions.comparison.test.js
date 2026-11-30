@@ -103,12 +103,18 @@ test('re-running the comparison for a revision stores the new result', async (t)
   const request = require('supertest');
   const updates = [];
   const revisionRows = {
-    1: { id: 41, revision_number: 1, extracted_text: PREV, scores: '[]', review_comments: JSON.stringify([{ id: 1, comment: 'Cite a source.', quote: 'within two years' }]) },
-    2: { id: 42, revision_number: 2, extracted_text: CURR, scores: '[]', review_comments: null }
+    1: { id: 41, revision_number: 1, check_type: 'full', extracted_text: PREV, scores: '[]', review_comments: JSON.stringify([{ id: 1, comment: 'Cite a source.', quote: 'within two years' }]) },
+    2: { id: 42, revision_number: 2, check_type: 'full', extracted_text: CURR, scores: '[]', review_comments: null }
   };
   const query = async (sql, params) => {
     if (sql.includes('FROM revision_series rs JOIN rubrics r')) return params[0] === 3 && params[1] === 7 ? [{ id: 3, criteria: '[]' }] : [];
-    if (sql.includes('FROM revision_submissions rv')) return revisionRows[params[1]] ? [revisionRows[params[1]]] : [];
+    if (sql.includes('FROM revision_submissions rv')) {
+      if (sql.includes('rv.revision_number < ?')) {
+        const earlier = Object.values(revisionRows).filter((r) => r.revision_number < params[1]).sort((a, b) => b.revision_number - a.revision_number);
+        return earlier.slice(0, 1);
+      }
+      return revisionRows[params[1]] ? [revisionRows[params[1]]] : [];
+    }
     if (sql.startsWith('UPDATE revision_submissions SET comparison_json')) { updates.push(params); return []; }
     return [];
   };
