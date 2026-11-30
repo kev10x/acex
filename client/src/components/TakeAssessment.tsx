@@ -6,6 +6,7 @@ import type { AssessmentSubmissionStatus, GeneratedAssessment, IntegrityClientEv
 import { useAuth } from '../contexts/AuthContext';
 import { enterFullscreen, getAttemptSessionId, isFullscreenSupported, useIntegrityMonitor } from '../hooks/useIntegrityMonitor';
 import { describeEvent } from '../utils/integrityText';
+import MonitoringEye, { BlinkingEye } from './MonitoringEye';
 import { IntegrityToasts, useIntegrityToasts } from './IntegrityToasts';
 import { useWebcamCapture } from '../hooks/useWebcamCapture';
 import { studentFacingInstructions } from '../utils/assessmentInstructions';
@@ -976,12 +977,15 @@ const TakeAssessment: React.FC = () => {
           </div>
         )}
         {monitored && attemptActive && (
-          <IntegrityToasts toasts={integrityToasts.toasts} onDismiss={integrityToasts.dismiss} />
+          <>
+            <MonitoringEye offsetForBanner={previewMode} />
+            <IntegrityToasts toasts={integrityToasts.toasts} onDismiss={integrityToasts.dismiss} />
+          </>
         )}
         {monitored && attemptToken && (
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-violet-200 bg-white px-4 py-3 shadow-sm">
             <span className="flex items-center gap-2 text-sm font-medium text-violet-800">
-              <ShieldCheck className="w-4 h-4" />
+              {attemptActive ? <BlinkingEye /> : <ShieldCheck className="w-4 h-4" />}
               Monitored assessment
               {monitor.connectionProblem && (
                 <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">Reconnecting... keep working</span>
