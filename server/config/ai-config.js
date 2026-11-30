@@ -10,6 +10,60 @@ const envInt = (name, fallback) => {
   return Number.isFinite(value) && value > 0 ? value : fallback;
 };
 
+// ---------------------------------------------------------------------------
+// Model selection. Every model can be changed with an environment variable, so a model
+// deprecation or upgrade needs a restart (pm2 restart --update-env), not a code change.
+//
+// Three tiers per provider (most specific setting wins):
+//   1. <PROVIDER>_MODEL_TASK_<TASK>   e.g. OPENAI_MODEL_TASK_DOCUMENT_CHAT=...
+//      <PROVIDER>_MODEL_<DOC_TYPE>    e.g. OPENAI_MODEL_TREATISE=..., ANTHROPIC_MODEL_ASSIGNMENT=...
+//   2. <PROVIDER>_MODEL_LARGE | _SMALL | _FAST   (the tier the task or document type uses)
+//   3. the defaults below
+//   large: long or high-stakes marking (treatise, thesis, exam, memo), detailed review, chat
+//   small: everyday marking and generation
+//   fast:  quick helper calls (classification, note placement, image text)
+// ---------------------------------------------------------------------------
+const DEFAULT_TIER_MODELS = {
+  openai: { large: 'gpt-5.2', small: 'gpt-5-mini', fast: 'gpt-4o-mini' },
+  anthropic: { large: 'claude-opus-4-8', small: 'claude-sonnet-4-6', fast: 'claude-haiku-4-5-20251001' }
+};
+
+const envModel = (name) => {
+  const value = String(process.env[name] || '').trim();
+  return value || null;
+};
+const envKey = (value) => String(value).replace(/([a-z])([A-Z])/g, '$1_$2').replace(/[^A-Za-z0-9]+/g, '_').toUpperCase();
+
+const tierModel = (provider, tier) =>
+  envModel(`${provider.toUpperCase()}_MODEL_${tier.toUpperCase()}`) || DEFAULT_TIER_MODELS[provider][tier];
+
+// Tier models as set when the server started (like every other model setting here).
+const STARTUP_TIER_MODELS = Object.fromEntries(Object.entries(DEFAULT_TIER_MODELS).map(([provider, tiers]) => [
+  provider,
+  Object.fromEntries(Object.keys(tiers).map((tier) => [tier, tierModel(provider, tier)]))
+]));
+
+const docTypeModel = (provider, docType, tier) =>
+  envModel(`${provider.toUpperCase()}_MODEL_${envKey(docType)}`) || tierModel(provider, tier);
+
+const taskModel = (provider, task, tier) =>
+  envModel(`${provider.toUpperCase()}_MODEL_TASK_${envKey(task)}`) || tierModel(provider, tier);
+
+// Which tier each document type uses.
+const DOC_TYPE_TIERS = {
+  openai: {
+    treatise: 'large', assignment: 'small', code: 'large', project_proposal: 'small', proposal: 'small',
+    exam: 'large', question_paper: 'large', memo: 'large', report: 'small', default: 'small'
+  },
+  anthropic: {
+    treatise: 'large', assignment: 'small', code: 'small', project_proposal: 'small', proposal: 'small',
+    exam: 'large', question_paper: 'large', memo: 'large', report: 'small', default: 'small'
+  }
+};
+const modelsFor = (provider) => Object.fromEntries(
+  Object.entries(DOC_TYPE_TIERS[provider]).map(([docType, tier]) => [docType, docTypeModel(provider, docType, tier)])
+);
+
 module.exports = {
   // Default AI provider: 'openai', 'anthropic', or 'ollama'
   // Can be overridden via AI_PROVIDER environment variable
@@ -33,17 +87,8 @@ module.exports = {
 
   // OpenAI API settings (GPT-5.2 / GPT-5 mini; fallback to gpt-4o if your account lacks GPT-5)
   openai: {
-    models: {
-      treatise: "gpt-5.2",           // Flagship for large documents and complex JSON
-      assignment: "gpt-5-mini",      // Faster, cost-efficient for smaller assignments
-      code: "gpt-5.2",
-      project_proposal: "gpt-5-mini",
-      proposal: "gpt-5-mini",
-      exam: "gpt-5.2",
-      question_paper: "gpt-5.2",     // Detailed marking for question papers
-      memo: "gpt-5.2",               // Detailed analysis for memo-based marking
-      default: "gpt-5-mini"
-    },
+    // Per document type; see "Model selection" above to change them.
+    models: modelsFor('openai'),
     
     // Token limits for different document types
     // Allow enough output for full JSON (scores, feedback, corrections, language_errors)
@@ -79,18 +124,7 @@ module.exports = {
 
   // Anthropic (Claude 4) API settings
   anthropic: {
-    models: {
-      treatise: "claude-opus-4-8",       // Opus 4.8 for large complex documents
-      assignment: "claude-sonnet-4-6",
-      code: "claude-sonnet-4-6",
-      project_proposal: "claude-sonnet-4-6",
-      proposal: "claude-sonnet-4-6",
-      exam: "claude-opus-4-8",
-      question_paper: "claude-opus-4-8",
-      memo: "claude-opus-4-8",
-      report: "claude-sonnet-4-6",
-      default: "claude-sonnet-4-6"
-    },
+    models: modelsFor('anthropic'),
 
     maxTokens: {
       treatise: 32000,
@@ -139,53 +173,55 @@ module.exports = {
   // does not accidentally inherit large marking budgets.
   taskProfiles: {
     classification: {
-      openai: { model: 'gpt-5-mini', maxTokens: 220, temperature: 0.1 },
-      anthropic: { model: 'claude-haiku-4-5-20251001', maxTokens: 220, temperature: 0.1 },
+      openai: { model: taskModel('openai', 'classification', 'small'), maxTokens: 220, temperature: 0.1 },
+      anthropic: { model: taskModel('anthropic', 'classification', 'fast'), maxTokens: 220, temperature: 0.1 },
       ollama: { model: process.env.OLLAMA_MODEL || 'llama3.2', maxTokens: 220, temperature: 0.1 }
     },
     structuredExtraction: {
-      openai: { model: 'gpt-5-mini', maxTokens: 8000, temperature: 0.2 },
-      anthropic: { model: 'claude-sonnet-4-6', maxTokens: 8000, temperature: 0.2 },
+      openai: { model: taskModel('openai', 'structuredExtraction', 'small'), maxTokens: 8000, temperature: 0.2 },
+      anthropic: { model: taskModel('anthropic', 'structuredExtraction', 'small'), maxTokens: 8000, temperature: 0.2 },
       ollama: { model: process.env.OLLAMA_MODEL || 'llama3.2', maxTokens: 4096, temperature: 0.2 }
     },
     assessmentGeneration: {
-      openai: { model: 'gpt-5-mini', maxTokens: 32000, temperature: 0.6 },
-      anthropic: { model: 'claude-sonnet-4-6', maxTokens: 16000, temperature: 0.6 },
+      openai: { model: taskModel('openai', 'assessmentGeneration', 'small'), maxTokens: 32000, temperature: 0.6 },
+      anthropic: { model: taskModel('anthropic', 'assessmentGeneration', 'small'), maxTokens: 16000, temperature: 0.6 },
       ollama: { model: process.env.OLLAMA_MODEL || 'llama3.2', maxTokens: 4096, temperature: 0.6 }
     },
     contentGeneration: {
-      openai: { model: 'gpt-5-mini', maxTokens: 32000, temperature: 0.55 },
-      anthropic: { model: 'claude-sonnet-4-6', maxTokens: 16000, temperature: 0.55 },
+      openai: { model: taskModel('openai', 'contentGeneration', 'small'), maxTokens: 32000, temperature: 0.55 },
+      anthropic: { model: taskModel('anthropic', 'contentGeneration', 'small'), maxTokens: 16000, temperature: 0.55 },
       ollama: { model: process.env.OLLAMA_MODEL || 'llama3.2', maxTokens: 4096, temperature: 0.55 }
     },
     practicalGeneration: {
-      openai: { model: 'gpt-5-mini', maxTokens: 24000, temperature: 0.45 },
-      anthropic: { model: 'claude-sonnet-4-6', maxTokens: 16000, temperature: 0.45 },
+      openai: { model: taskModel('openai', 'practicalGeneration', 'small'), maxTokens: 24000, temperature: 0.45 },
+      anthropic: { model: taskModel('anthropic', 'practicalGeneration', 'small'), maxTokens: 16000, temperature: 0.45 },
       ollama: { model: process.env.OLLAMA_MODEL || 'llama3.2', maxTokens: 4096, temperature: 0.45 }
     },
     // Section-by-section comments on a treatise, thesis or dissertation (one call per part).
     detailedReview: {
       // OpenAI reasoning models count hidden reasoning against this limit, so leave room for it.
-      openai: { model: 'gpt-5.2', maxTokens: 16000, temperature: 0.3 },
-      anthropic: { model: 'claude-sonnet-4-6', maxTokens: 4000, temperature: 0.3 },
+      openai: { model: taskModel('openai', 'detailedReview', 'large'), maxTokens: 16000, temperature: 0.3 },
+      anthropic: { model: taskModel('anthropic', 'detailedReview', 'small'), maxTokens: 4000, temperature: 0.3 },
       ollama: { model: process.env.OLLAMA_MODEL || 'llama3.2', maxTokens: 4000, temperature: 0.3 }
     },
     // Lecturer questions about a marked document (with its text, marking and revision changes).
     documentChat: {
-      openai: { model: 'gpt-5.2', maxTokens: 8000, temperature: 0.3 },
-      anthropic: { model: 'claude-sonnet-4-6', maxTokens: 1500, temperature: 0.3 },
+      openai: { model: taskModel('openai', 'documentChat', 'large'), maxTokens: 8000, temperature: 0.3 },
+      anthropic: { model: taskModel('anthropic', 'documentChat', 'small'), maxTokens: 1500, temperature: 0.3 },
       ollama: { model: process.env.OLLAMA_MODEL || 'llama3.2', maxTokens: 1500, temperature: 0.3 }
     },
     anchorExtraction: {
-      openai: { model: 'gpt-4o-mini', maxTokens: 250, temperature: 0.1 },
-      anthropic: { model: 'claude-haiku-4-5-20251001', maxTokens: 250, temperature: 0.1 },
+      openai: { model: taskModel('openai', 'anchorExtraction', 'fast'), maxTokens: 250, temperature: 0.1 },
+      anthropic: { model: taskModel('anthropic', 'anchorExtraction', 'fast'), maxTokens: 250, temperature: 0.1 },
       ollama: { model: process.env.OLLAMA_MODEL || 'llama3.2', maxTokens: 250, temperature: 0.1 }
     },
     visionOCR: {
-      openai: { model: 'gpt-4o-mini', maxTokens: 4000, temperature: 0.2 }
+      openai: { model: taskModel('openai', 'visionOCR', 'fast'), maxTokens: 4000, temperature: 0.2 },
+      anthropic: { model: taskModel('anthropic', 'visionOCR', 'fast'), maxTokens: 4000, temperature: 0.2 }
     },
     visionMCQ: {
-      openai: { model: 'gpt-4o-mini', maxTokens: 350, temperature: 0.1 }
+      openai: { model: taskModel('openai', 'visionMCQ', 'fast'), maxTokens: 350, temperature: 0.1 },
+      anthropic: { model: taskModel('anthropic', 'visionMCQ', 'fast'), maxTokens: 350, temperature: 0.1 }
     }
   },
 
@@ -221,6 +257,16 @@ module.exports = {
       maxTokens: providerConfig.maxTokens[documentType] || providerConfig.maxTokens.default,
       temperature: providerConfig.temperature[documentType] || providerConfig.temperature.default
     };
+  },
+
+  // The model for a tier ('large' | 'small' | 'fast'), after environment overrides.
+  getTierModel: function(provider, tier) {
+    const selected = provider || this.defaultProvider;
+    if (selected === 'ollama') return process.env.OLLAMA_MODEL || 'llama3.2';
+    if (!DEFAULT_TIER_MODELS[selected] || !DEFAULT_TIER_MODELS[selected][tier]) {
+      throw new Error(`Unknown model tier ${tier} for provider ${selected}`);
+    }
+    return STARTUP_TIER_MODELS[selected][tier];
   },
 
   getTaskConfig: function(taskName, provider = null) {

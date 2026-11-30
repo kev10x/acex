@@ -4,6 +4,7 @@ const path = require('path');
 const { query } = require('../database/connection');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
 
+const aiConfig = require('../config/ai-config');
 const router = express.Router();
 
 function checkPath(targetPath) {
@@ -64,7 +65,14 @@ router.get('/health', requireAuth, requireAdmin, async (_req, res) => {
   checks.ai = {
     ok: openaiConfigured || anthropicConfigured,
     openai_configured: openaiConfigured,
-    anthropic_configured: anthropicConfigured
+    anthropic_configured: anthropicConfigured,
+    default_provider: aiConfig.defaultProvider,
+    // The models in use after any OPENAI_MODEL_* / ANTHROPIC_MODEL_* settings.
+    models: Object.fromEntries(['openai', 'anthropic'].map((provider) => [provider, {
+      large: aiConfig.getTierModel(provider, 'large'),
+      small: aiConfig.getTierModel(provider, 'small'),
+      fast: aiConfig.getTierModel(provider, 'fast')
+    }]))
   };
   if (!checks.ai.ok) warnings.push('No AI provider API keys are configured.');
 

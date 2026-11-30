@@ -2,6 +2,7 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const aiService = require('../services/aiService');
+const aiConfig = require('../config/ai-config');
 const { requireAuth } = require('../middleware/auth');
 
 const router = express.Router();
@@ -84,7 +85,7 @@ router.post('/reparse', requireAuth, async (req, res) => {
           continue;
         }
 
-        const model = provider === 'openai' ? 'gpt-5-mini' : 'claude-3-haiku-20240307';
+        const model = aiConfig.getTierModel(provider, provider === 'openai' ? 'small' : 'fast');
         const result = await aiService.createCompletionWithRetry({
           provider,
           model,

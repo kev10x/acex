@@ -1799,7 +1799,20 @@ const AdminDashboard: React.FC = () => {
                         .map(([childKey, childValue]) => (
                           <div key={childKey}>
                             <span className="font-medium text-gray-700">{childKey.replace(/_/g, ' ')}:</span>{' '}
-                            <span>{String(childValue)}</span>
+                            {childValue && typeof childValue === 'object' ? (
+                              <ul className="ml-4 mt-0.5 space-y-0.5">
+                                {Object.entries(childValue as Record<string, unknown>).map(([name, inner]) => (
+                                  <li key={name} className="break-words">
+                                    <span className="text-gray-700">{name.replace(/_/g, ' ')}:</span>{' '}
+                                    {inner && typeof inner === 'object'
+                                      ? Object.entries(inner as Record<string, unknown>).map(([k, v]) => `${k} ${String(v)}`).join(' · ')
+                                      : String(inner)}
+                                  </li>
+                                ))}
+                              </ul>
+                            ) : (
+                              <span className="break-words">{String(childValue)}</span>
+                            )}
                           </div>
                         ))}
                     </div>
