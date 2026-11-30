@@ -2656,6 +2656,9 @@ export interface RevisionSubmission {
   revision_number: number;
   /** 'editing': language check only, no rubric marks (progress and total score are null). */
   check_type?: RevisionCheckType;
+  /** Uploads are marked in the background: 'processing' until done, 'failed' with error_message. */
+  status?: 'processing' | 'completed' | 'failed';
+  error_message?: string | null;
   progress_score: number | null;
   overall_feedback: string;
   total_score: number | null;
@@ -2726,17 +2729,20 @@ export const revisionsApi = {
         ? (e) => { if (e.total) onProgress(Math.round((e.loaded / e.total) * 100)); }
         : undefined
     });
+    // Returns at once; the revision is then processed in the background.
     return response.data as {
       success: boolean;
+      status: 'processing';
+      check_type: RevisionCheckType;
       revision_number: number;
-      progress_score: number;
-      total_score: number;
-      total_points: number;
-      scores: RevisionScore[];
-      overall_feedback: string;
-      corrections: unknown[];
-      comparison: RevisionComparison | null;
+      revision_submission_id: number;
     };
+  },
+
+  // Run a failed or interrupted revision again from its stored file.
+  retryRevision: async (seriesId: number, revisionNumber: number) => {
+    const response = await api.post<{ success: boolean; status: 'processing' }>(`/revisions/${seriesId}/revisions/${revisionNumber}/retry`);
+    return response.data;
   },
 
   deleteSeries: async (id: number) => {
