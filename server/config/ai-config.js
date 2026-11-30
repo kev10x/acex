@@ -165,13 +165,14 @@ module.exports = {
     },
     // Section-by-section comments on a treatise, thesis or dissertation (one call per part).
     detailedReview: {
-      openai: { model: 'gpt-5.2', maxTokens: 4000, temperature: 0.3 },
+      // OpenAI reasoning models count hidden reasoning against this limit, so leave room for it.
+      openai: { model: 'gpt-5.2', maxTokens: 16000, temperature: 0.3 },
       anthropic: { model: 'claude-sonnet-4-6', maxTokens: 4000, temperature: 0.3 },
       ollama: { model: process.env.OLLAMA_MODEL || 'llama3.2', maxTokens: 4000, temperature: 0.3 }
     },
     // Lecturer questions about a marked document (with its text, marking and revision changes).
     documentChat: {
-      openai: { model: 'gpt-5.2', maxTokens: 1500, temperature: 0.3 },
+      openai: { model: 'gpt-5.2', maxTokens: 8000, temperature: 0.3 },
       anthropic: { model: 'claude-sonnet-4-6', maxTokens: 1500, temperature: 0.3 },
       ollama: { model: process.env.OLLAMA_MODEL || 'llama3.2', maxTokens: 1500, temperature: 0.3 }
     },

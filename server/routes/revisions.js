@@ -149,26 +149,42 @@ Respond with ONLY this JSON (no markdown, no explanation):
   "key_remaining_issue": "The most important issue still needing attention"
 }`;
 
-  const result = await aiService.createCompletionWithRetry({
+  // OpenAI reasoning models spend part of the token limit on hidden reasoning; too small a
+  // limit leaves an empty or cut-off reply. Ask for strict JSON, and retry once with more room.
+  const ask = (maxTokens) => aiService.createCompletionWithRetry({
     provider: config.provider,
     model: config.model,
     messages: [{ role: 'user', content: prompt }],
     temperature: 0.3,
-    maxTokens: previousItems.length ? 6000 : 2000
+    maxTokens,
+    ...(config.provider === 'openai' || config.provider === 'ollama' ? { response_format: { type: 'json_object' } } : {})
   });
+  const parseReply = (result) => {
+    const content = String(result?.content || '').trim();
+    if (!content) throw new Error(`empty reply (finish reason: ${result?.choices?.[0]?.finish_reason || 'unknown'})`);
+    const value = parseAiJsonResponse(content).parsed;
+    if (!value || typeof value !== 'object') throw new Error('reply is not a JSON object');
+    return value;
+  };
 
   let parsed;
-  try {
-    parsed = parseAiJsonResponse(result.content).parsed;
-  } catch (e) {
-    console.warn('Could not parse comparison JSON:', e.message);
+  for (const maxTokens of [12000, 24000]) {
+    try {
+      parsed = parseReply(await ask(maxTokens));
+      break;
+    } catch (e) {
+      console.warn(`Revision comparison could not be read (max ${maxTokens} tokens): ${e.message}`);
+    }
+  }
+  if (!parsed) {
     parsed = {
       improved_criteria: [],
       regressed_criteria: [],
       unchanged_criteria: [],
-      narrative_summary: 'Comparison analysis could not be parsed.',
+      narrative_summary: '',
       key_improvement: '',
-      key_remaining_issue: ''
+      key_remaining_issue: '',
+      analysis_failed: true
     };
   }
 
@@ -190,7 +206,8 @@ Respond with ONLY this JSON (no markdown, no explanation):
     key_improvement: parsed.key_improvement || '',
     key_remaining_issue: parsed.key_remaining_issue || '',
     previous_feedback: previousFeedback,
-    changes
+    changes,
+    ...(parsed.analysis_failed ? { analysis_failed: true } : {})
   };
 };
 
@@ -551,6 +568,50 @@ router.get('/:id', requireAuth, async (req, res) => {
   } catch (err) {
     console.error('Error fetching revision series:', err);
     res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/revisions/:id/revisions/:number/compare — compare a revision with the one before it
+// again (e.g. when the comparison failed), using the stored texts and marks.
+router.post('/:id/revisions/:number/compare', requireAuth, requireRoles(['management', 'lecturer']), async (req, res) => {
+  try {
+    const seriesId = parseInt(req.params.id, 10);
+    const number = parseInt(req.params.number, 10);
+    const series = firstRow(await query(
+      `SELECT rs.*, r.criteria
+       FROM revision_series rs JOIN rubrics r ON r.id = rs.rubric_id
+       WHERE rs.id = ? AND rs.user_id = ?`,
+      [seriesId, req.user.id]
+    ));
+    if (!series) return res.status(404).json({ error: 'Series not found' });
+    if (!Number.isFinite(number) || number < 2) return res.status(400).json({ error: 'Only revision 2 onwards can be compared with a previous revision' });
+
+    const load = (revisionNumber) => query(
+      `SELECT rv.id, rv.revision_number, a.extracted_text, mr.scores, mr.review_comments
+       FROM revision_submissions rv
+       JOIN assignments a ON a.id = rv.assignment_id
+       LEFT JOIN marking_results mr ON mr.id = rv.marking_result_id
+       WHERE rv.series_id = ? AND rv.revision_number = ?`,
+      [seriesId, revisionNumber]
+    ).then(firstRow);
+    const current = await load(number);
+    const previous = await load(number - 1);
+    if (!current || !previous) return res.status(404).json({ error: 'Revision not found' });
+
+    const prevScores = parseJson(previous.scores, []) || [];
+    const comparison = await generateRevisionComparison(
+      previous.extracted_text || '',
+      current.extracted_text || '',
+      prevScores,
+      parseJson(current.scores, []) || [],
+      { criteria: parseJson(series.criteria, []) },
+      previousFeedbackItems(parseJson(previous.review_comments, []), prevScores)
+    );
+    await query('UPDATE revision_submissions SET comparison_json = ? WHERE id = ?', [JSON.stringify(comparison), current.id]);
+    res.json({ success: true, comparison });
+  } catch (error) {
+    console.error('Revision re-compare error:', error);
+    res.status(500).json({ error: 'Failed to compare the revisions' });
   }
 });
 

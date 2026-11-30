@@ -179,7 +179,49 @@ function ChangesPanel({ changes }: { changes: RevisionChanges }) {
 
 // ─── Comparison Panel ─────────────────────────────────────────────────────────
 
-function ComparisonPanel({ comparison }: { comparison: RevisionComparison }) {
+// Comparisons saved before the fix only carry this text when the AI reply could not be read.
+const LEGACY_FAILURE = 'Comparison analysis could not be parsed.';
+
+function RecompareButton({ onRecompare }: { onRecompare: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await onRecompare();
+    } catch (e) {
+      setError(getApiErrorMessage(e, 'The comparison failed again. Please try later.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <span className="inline-flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        onClick={run}
+        disabled={busy}
+        className="inline-flex items-center gap-1.5 rounded-md border border-gray-300 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+      >
+        {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+        {busy ? 'Comparing… (this can take a minute)' : 'Re-run comparison'}
+      </button>
+      {error && <span role="alert" className="text-xs text-red-700">{error}</span>}
+    </span>
+  );
+}
+
+function ComparisonPanel({ comparison, onRecompare }: { comparison: RevisionComparison; onRecompare?: () => Promise<void> }) {
+  const failed = comparison.analysis_failed || comparison.narrative_summary === LEGACY_FAILURE;
+  if (failed) {
+    return (
+      <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+        <p>The AI's analysis of this revision could not be read, so there is no summary or feedback check.{comparison.changes ? ' The Changes tab still shows what changed.' : ''}</p>
+        {onRecompare && <RecompareButton onRecompare={onRecompare} />}
+      </div>
+    );
+  }
   return (
     <div className="space-y-4">
       {comparison.narrative_summary && (
@@ -258,6 +300,12 @@ function ComparisonPanel({ comparison }: { comparison: RevisionComparison }) {
           )}
         </div>
       )}
+
+      {onRecompare && (
+        <div className="border-t border-gray-100 pt-3">
+          <RecompareButton onRecompare={onRecompare} />
+        </div>
+      )}
     </div>
   );
 }
@@ -269,21 +317,25 @@ function RevisionCard({
   totalPoints,
   baseline,
   isExpanded,
-  onToggle
+  onToggle,
+  onRecompare
 }: {
   revision: RevisionSubmission;
   totalPoints: number;
   baseline?: number;
   isExpanded: boolean;
   onToggle: () => void;
+  onRecompare?: () => Promise<void>;
 }) {
+  // Revision 2+ can always be compared again by staff, also when the comparison failed outright.
+  const canCompare = revision.revision_number > 1 && Boolean(onRecompare);
   const [activeTab, setActiveTab] = useState<'scores' | 'feedback' | 'comments' | 'comparison' | 'changes'>('scores');
   const hasComments = Boolean(revision.review_comments && revision.review_comments.length > 0);
   const tabs = [
     'scores',
     'feedback',
     ...(hasComments ? ['comments'] : []),
-    ...(revision.comparison ? ['comparison'] : []),
+    ...(revision.comparison || canCompare ? ['comparison'] : []),
     ...(revision.comparison?.changes ? ['changes'] : [])
   ] as const;
   const tabLabel: Record<string, string> = { comments: 'Detailed comments', comparison: 'Vs. Previous', changes: 'Changes' };
@@ -349,7 +401,13 @@ function RevisionCard({
               <ReviewCommentsPanel comments={revision.review_comments} title={`Revision ${revision.revision_number}${revision.filename ? ` – ${revision.filename}` : ''}`} />
             )}
             {activeTab === 'comparison' && revision.comparison && (
-              <ComparisonPanel comparison={revision.comparison} />
+              <ComparisonPanel comparison={revision.comparison} onRecompare={canCompare ? onRecompare : undefined} />
+            )}
+            {activeTab === 'comparison' && !revision.comparison && onRecompare && (
+              <div className="space-y-2 text-sm text-gray-700">
+                <p>This revision has not been compared with the previous one.</p>
+                <RecompareButton onRecompare={onRecompare} />
+              </div>
             )}
             {activeTab === 'changes' && revision.comparison?.changes && (
               <ChangesPanel changes={revision.comparison.changes} />
@@ -369,7 +427,8 @@ function SeriesDetail({
   onBack,
   uploading,
   uploadError,
-  readOnly
+  readOnly,
+  onRecompare
 }: {
   series: RevisionSeries & { revisions: RevisionSubmission[] };
   onUpload: (file: File) => void;
@@ -377,6 +436,7 @@ function SeriesDetail({
   uploading: boolean;
   uploadError: string | null;
   readOnly: boolean;
+  onRecompare: (revisionNumber: number) => Promise<void>;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [expandedRevisions, setExpandedRevisions] = useState<Set<number>>(new Set());
@@ -477,6 +537,7 @@ function SeriesDetail({
               baseline={baseline}
               isExpanded={expandedRevisions.has(rev.revision_number)}
               onToggle={() => toggleRevision(rev.revision_number)}
+              onRecompare={readOnly ? undefined : () => onRecompare(rev.revision_number)}
             />
           ))
         )}
@@ -883,6 +944,10 @@ export default function RevisionTracker({ readOnly = false }: { readOnly?: boole
               uploading={uploading}
               uploadError={uploadError}
               readOnly={readOnly}
+              onRecompare={async (revisionNumber) => {
+                await revisionsApi.compareAgain(selectedDetail.id, revisionNumber);
+                await loadDetail(selectedDetail.id);
+              }}
             />
           )}
         </div>
