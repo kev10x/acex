@@ -1030,6 +1030,19 @@ const initDatabase = async () => {
           console.log('Adding review_comments column to marking_results table...');
           await query(`ALTER TABLE marking_results ADD COLUMN review_comments JSON`);
         }
+
+        // Revision tracker: 'full' marking or an 'editing' check (language only)
+        const revisionCheckTypeCheck = await query(`
+          SELECT COUNT(*) as count
+          FROM information_schema.COLUMNS
+          WHERE table_schema = DATABASE()
+          AND table_name = 'revision_submissions'
+          AND column_name = 'check_type'
+        `);
+        if ((revisionCheckTypeCheck.rows?.[0]?.count || revisionCheckTypeCheck?.[0]?.count || 0) == 0) {
+          console.log('Adding check_type column to revision_submissions table...');
+          await query(`ALTER TABLE revision_submissions ADD COLUMN check_type VARCHAR(20) NOT NULL DEFAULT 'full'`);
+        }
         
         // Check if batch_id column exists in assignments
         const batchIdCheck = await query(`
@@ -2807,6 +2820,8 @@ const initDatabase = async () => {
 
         // Detailed review comments (treatise, thesis, dissertation)
         await query(`ALTER TABLE marking_results ADD COLUMN IF NOT EXISTS review_comments JSONB`);
+        // Revision tracker: 'full' marking or an 'editing' check (language only)
+        await query(`ALTER TABLE revision_submissions ADD COLUMN IF NOT EXISTS check_type VARCHAR(20) NOT NULL DEFAULT 'full'`);
         
         // Check if batch_id column exists in assignments
         const batchIdCheck = await query(`

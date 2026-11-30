@@ -2615,12 +2615,51 @@ export interface RevisionScore {
   confidence?: number;
 }
 
+/** An editing-check issue (spelling, grammar, ...), located by chapter. */
+export interface EditingIssue {
+  id: number;
+  type?: string;
+  error_type?: string;
+  error_text: string;
+  correction: string;
+  explanation?: string;
+  chapter?: string | null;
+  section?: string | null;
+  location?: string | null;
+  page?: number | null;
+}
+
+/** Editing issues from the previous revision, checked against this one. */
+export interface EditingComparison {
+  type: 'editing';
+  previous_revision: number | null;
+  previous_total: number;
+  corrected: number;
+  changed: number;
+  still_present: number;
+  current_total: number;
+  items: Array<{
+    id: number;
+    type: string;
+    error_text: string;
+    correction: string | null;
+    chapter: string | null;
+    location: string | null;
+    status: 'corrected' | 'changed' | 'still_present';
+  }>;
+}
+
+export type RevisionCheckType = 'full' | 'editing';
+
 export interface RevisionSubmission {
   id: number;
   revision_number: number;
-  progress_score: number;
+  /** 'editing': language check only, no rubric marks (progress and total score are null). */
+  check_type?: RevisionCheckType;
+  progress_score: number | null;
   overall_feedback: string;
-  total_score: number;
+  total_score: number | null;
+  language_errors?: EditingIssue[];
   scores: RevisionScore[];
   corrections: unknown[];
   review_comments?: ReviewComment[] | null;
@@ -2677,8 +2716,9 @@ export const revisionsApi = {
     return response.data as { series: RevisionSeries; revisions: RevisionSubmission[] };
   },
 
-  uploadRevision: async (seriesId: number, file: File, onProgress?: (pct: number) => void) => {
+  uploadRevision: async (seriesId: number, file: File, onProgress?: (pct: number) => void, checkType: RevisionCheckType = 'full') => {
     const form = new FormData();
+    form.append('check_type', checkType);
     form.append('file', file);
     const response = await api.post(`/revisions/${seriesId}/upload`, form, {
       headers: { 'Content-Type': 'multipart/form-data' },

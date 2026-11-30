@@ -44,17 +44,30 @@ const findHeadings = (text) => {
 };
 
 /** "Chapter 2 › 2.3 Theoretical framework": the chapter-level heading and the nearest one. */
-const sectionAt = (headings, position) => {
+// Chapter-level headings: "Chapter 2 …", "2 Literature review", "Abstract", "References", …
+const isChapterHeading = (title) => /^(chapter|part)\b/i.test(title) || /^\d+\.?\s/.test(title) || COMMON_HEADINGS.test(title);
+
+/** { chapter, subsection } headings at a position (either may be null). */
+const headingsAt = (headings, position) => {
   let nearest = null;
   let chapter = null;
   for (const heading of headings) {
     if (heading.offset > position) break;
     nearest = heading;
-    if (/^(chapter|part)\b/i.test(heading.title) || /^\d+\.?\s/.test(heading.title) || COMMON_HEADINGS.test(heading.title)) chapter = heading;
+    if (isChapterHeading(heading.title)) chapter = heading;
   }
+  return {
+    chapter: chapter ? chapter.title : null,
+    subsection: nearest && nearest !== chapter ? nearest.title : null,
+    nearest: nearest ? nearest.title : null
+  };
+};
+
+const sectionAt = (headings, position) => {
+  const { chapter, subsection, nearest } = headingsAt(headings, position);
   if (!nearest) return null;
-  if (chapter && chapter !== nearest) return `${chapter.title} › ${nearest.title}`;
-  return nearest.title;
+  if (chapter && subsection) return `${chapter} › ${subsection}`;
+  return nearest;
 };
 
 const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -258,6 +271,7 @@ module.exports = {
   CATEGORIES,
   findHeadings,
   sectionAt,
+  headingsAt,
   locateQuote,
   splitIntoParts
 };

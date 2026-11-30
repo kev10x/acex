@@ -117,8 +117,10 @@ const clip = (value, max) => {
   return text.length > max ? `${text.slice(0, max)}…` : text;
 };
 
-const describeMarking = ({ rubricName, totalScore, maxPoints, overallFeedback, scores = [], reviewComments = [], corrections = [] }) => {
-  const lines = [`Rubric: ${rubricName || 'not named'}. Total: ${totalScore ?? '?'}/${maxPoints ?? '?'}.`];
+const describeMarking = ({ rubricName, totalScore, maxPoints, overallFeedback, scores = [], reviewComments = [], corrections = [], languageErrors = [], editingOnly = false }) => {
+  const lines = [editingOnly
+    ? 'This revision had an EDITING CHECK only (spelling, grammar, punctuation, referencing, formatting): it was not marked against the rubric.'
+    : `Rubric: ${rubricName || 'not named'}. Total: ${totalScore ?? '?'}/${maxPoints ?? '?'}.`];
   if (overallFeedback) lines.push('', 'OVERALL FEEDBACK:', clip(overallFeedback, 4000));
   if (scores.length) {
     lines.push('', 'CRITERION MARKS AND FEEDBACK:');
@@ -129,6 +131,13 @@ const describeMarking = ({ rubricName, totalScore, maxPoints, overallFeedback, s
     for (const c of reviewComments.slice(0, 200)) {
       const where = [c.section, c.page ? `p. ${c.page}` : null].filter(Boolean).join(', ');
       lines.push(`${c.id}. ${where ? `[${where}] ` : ''}${c.severity === 'major' ? '(major) ' : ''}${clip(c.comment, 400)}${c.quote ? ` — on: "${clip(c.quote, 160)}"` : ''}`);
+    }
+  }
+  if (languageErrors.length) {
+    lines.push('', 'LANGUAGE AND EDITING ISSUES (by chapter):');
+    for (const e of languageErrors.slice(0, 300)) {
+      const where = [e.location || e.chapter, e.page ? `p. ${e.page}` : null].filter(Boolean).join(', ');
+      lines.push(`${e.id ?? '-'}. ${where ? `[${where}] ` : ''}${e.type || e.error_type || ''}: "${clip(e.error_text, 160)}" → "${clip(e.correction, 160)}"${e.explanation ? ` (${clip(e.explanation, 120)})` : ''}`);
     }
   }
   if (corrections.length) {
@@ -142,6 +151,13 @@ const describeRevision = (revision) => {
   if (!revision) return '';
   const { number, comparison } = revision;
   const lines = [`This is revision ${number} of the document.`];
+  if (comparison?.type === 'editing') {
+    lines.push('', `EDITING ISSUES FROM REVISION ${comparison.previous_revision ?? 'before'} CHECKED AGAINST THIS REVISION: ${comparison.corrected} corrected, ${comparison.changed} rewritten or removed, ${comparison.still_present} still present (this revision has ${comparison.current_total} issues).`);
+    for (const item of (comparison.items || []).slice(0, 200)) {
+      lines.push(`- [${item.location || item.chapter || 'unknown'}] "${clip(item.error_text, 120)}" → ${item.status.replace('_', ' ')}`);
+    }
+    return lines.join('\n');
+  }
   if (!comparison) return lines.concat(number > 1 ? ['No comparison with the previous revision is available.'] : ['It is the first revision.']).join('\n');
   if (comparison.narrative_summary) lines.push('', 'SUMMARY OF CHANGES FROM THE PREVIOUS REVISION:', clip(comparison.narrative_summary, 1500));
   const feedback = Array.isArray(comparison.previous_feedback) ? comparison.previous_feedback : [];
