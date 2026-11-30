@@ -276,21 +276,34 @@ router.post('/', requireAuth, requireRoles(['management', 'lecturer']), async (r
   }
 });
 
+const insertMarkingResult = async ({ isMySQL, assignmentId, series, scoresJson, feedback, totalScore, correctionsJson, languageErrorsJson, userId }) => {
+  const result = isMySQL
+    ? await query(
+      `INSERT INTO marking_results (assignment_id, rubric_id, student_name, scores, feedback, total_score,
+        version, is_current, corrections, language_errors, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [assignmentId, series.rubric_id, series.student_name, scoresJson, feedback, totalScore, 1, 1, correctionsJson, languageErrorsJson, userId]
+    )
+    : await query(
+      `INSERT INTO marking_results (assignment_id, rubric_id, student_name, scores, feedback, total_score,
+        version, is_current, corrections, language_errors, user_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+      [assignmentId, series.rubric_id, series.student_name, scoresJson, feedback, totalScore, 1, true, correctionsJson, languageErrorsJson, userId]
+    );
+  return getInsertId(result);
+};
+
 // Editing check (language only, no rubric marks): issues by chapter, and which issues from the
-// previous revision are still in this one.
-async function saveEditingRevision({ req, res, series, seriesId, revisionNumber, assignmentId, extractedText, file, isMySQL }) {
+// previous revision are still in this one. Returns what to store on the revision.
+async function runEditingCheck({ series, seriesId, revisionNumber, assignmentId, extractedText, filePath, originalName, userId, isMySQL }) {
   if (!String(extractedText || '').trim()) {
-    return res.status(400).json({ error: 'No text could be read from this document, so it cannot be checked.' });
+    throw new Error('No text could be read from this document, so it cannot be checked.');
   }
   const check = await generateEditingCheck({ text: extractedText });
-  if (check.parts_checked === 0) {
-    return res.status(502).json({ error: 'The editing check could not be completed. Please try again.' });
-  }
+  if (check.parts_checked === 0) throw new Error('The editing check could not be completed. Please retry.');
 
   // Page numbers for PDFs.
-  if (check.issues.length && /\.pdf$/i.test(file.originalname || '')) {
+  if (check.issues.length && /\.pdf$/i.test(originalName || '')) {
     try {
-      const pages = await findPhrasePages(file.path, check.issues.map((issue) => reviewAnchorPhrase(issue.error_text)));
+      const pages = await findPhrasePages(filePath, check.issues.map((issue) => reviewAnchorPhrase(issue.error_text)));
       for (const issue of check.issues) {
         const page = pages.get(reviewAnchorPhrase(issue.error_text));
         if (page) issue.page = page;
@@ -300,20 +313,14 @@ async function saveEditingRevision({ req, res, series, seriesId, revisionNumber,
     }
   }
 
-  const feedback = summaryText(check.summary, check.parts_failed);
-  const issuesJson = JSON.stringify(check.issues);
-  const mrResult = isMySQL
-    ? await query(
-      `INSERT INTO marking_results (assignment_id, rubric_id, student_name, scores, feedback, total_score,
-        version, is_current, corrections, language_errors, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [assignmentId, series.rubric_id, series.student_name, '[]', feedback, null, 1, 1, '[]', issuesJson, req.user.id]
-    )
-    : await query(
-      `INSERT INTO marking_results (assignment_id, rubric_id, student_name, scores, feedback, total_score,
-        version, is_current, corrections, language_errors, user_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
-      [assignmentId, series.rubric_id, series.student_name, '[]', feedback, null, 1, true, '[]', issuesJson, req.user.id]
-    );
-  const markingResultId = getInsertId(mrResult);
+  const markingResultId = await insertMarkingResult({
+    isMySQL, assignmentId, series, userId,
+    scoresJson: '[]',
+    feedback: summaryText(check.summary, check.parts_failed),
+    totalScore: null,
+    correctionsJson: '[]',
+    languageErrorsJson: JSON.stringify(check.issues)
+  });
 
   // Compare with the latest earlier revision (an editing check or a full marking, which also lists language errors).
   let comparison = null;
@@ -321,8 +328,9 @@ async function saveEditingRevision({ req, res, series, seriesId, revisionNumber,
     const previous = firstRow(await query(
       `SELECT rv.revision_number, mr.language_errors
        FROM revision_submissions rv LEFT JOIN marking_results mr ON mr.id = rv.marking_result_id
-       WHERE rv.series_id = ? ORDER BY rv.revision_number DESC LIMIT 1`,
-      [seriesId]
+       WHERE rv.series_id = ? AND rv.revision_number < ? AND rv.marking_result_id IS NOT NULL
+       ORDER BY rv.revision_number DESC LIMIT 1`,
+      [seriesId, revisionNumber]
     ));
     if (previous) {
       comparison = compareEditing({
@@ -333,33 +341,114 @@ async function saveEditingRevision({ req, res, series, seriesId, revisionNumber,
       });
     }
   }
-
-  const comparisonJson = comparison ? JSON.stringify(comparison) : null;
-  const rvResult = isMySQL
-    ? await query(
-      `INSERT INTO revision_submissions (series_id, revision_number, assignment_id, marking_result_id,
-        progress_score, comparison_json, check_type) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [seriesId, revisionNumber, assignmentId, markingResultId, null, comparisonJson, 'editing']
-    )
-    : await query(
-      `INSERT INTO revision_submissions (series_id, revision_number, assignment_id, marking_result_id,
-        progress_score, comparison_json, check_type) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-      [seriesId, revisionNumber, assignmentId, markingResultId, null, comparisonJson, 'editing']
-    );
-
-  return res.json({
-    success: true,
-    check_type: 'editing',
-    revision_number: revisionNumber,
-    revision_submission_id: getInsertId(rvResult),
-    overall_feedback: feedback,
-    language_errors: check.issues,
-    summary: check.summary,
-    comparison
-  });
+  return { markingResultId, progressScore: null, comparison };
 }
 
-// POST /api/revisions/:id/upload — upload a new revision and trigger marking
+// Full marking against the rubric, compared with the previous full marking.
+async function runFullMarking({ series, seriesId, revisionNumber, assignmentId, extractedText, rubricObj, userId, isMySQL }) {
+  const markingResult = await generateMarking(extractedText, rubricObj, null, null, null, 'strict', assignmentId);
+
+  // Treatise, thesis or dissertation: detailed comments tied to locations (checked on the next revision).
+  await attachReviewComments({ markingResult, text: extractedText, documentType: markingResult.document_type, rubric: rubricObj });
+
+  const totalPoints = parseFloat(series.total_points) || 1;
+  const progressScore = Math.min(100, Math.round((markingResult.total_score / totalPoints) * 100 * 10) / 10);
+
+  const markingResultId = await insertMarkingResult({
+    isMySQL, assignmentId, series, userId,
+    scoresJson: JSON.stringify(markingResult.scores || []),
+    feedback: markingResult.overall_feedback,
+    totalScore: markingResult.total_score,
+    correctionsJson: JSON.stringify(markingResult.corrections || []),
+    languageErrorsJson: JSON.stringify(markingResult.language_errors || [])
+  });
+  if (markingResult.review_comments?.length && markingResultId) {
+    await query('UPDATE marking_results SET review_comments = ? WHERE id = ?', [JSON.stringify(markingResult.review_comments), markingResultId]);
+  }
+
+  let comparison = null;
+  if (revisionNumber > 1) {
+    try {
+      const prevRevision = firstRow(await query(
+        `SELECT rs.*, a.extracted_text, mr.scores AS prev_scores, mr.review_comments AS prev_review_comments
+         FROM revision_submissions rs
+         JOIN assignments a ON a.id = rs.assignment_id
+         LEFT JOIN marking_results mr ON mr.id = rs.marking_result_id
+         WHERE rs.series_id = ? AND rs.revision_number < ? AND rs.marking_result_id IS NOT NULL
+           AND COALESCE(rs.check_type, 'full') = 'full'
+         ORDER BY rs.revision_number DESC LIMIT 1`,
+        [seriesId, revisionNumber]
+      ));
+      if (prevRevision) {
+        const prevScores = parseJson(prevRevision.prev_scores, []) || [];
+        comparison = await generateRevisionComparison(
+          prevRevision.extracted_text || '',
+          extractedText,
+          prevScores,
+          markingResult.scores,
+          rubricObj,
+          previousFeedbackItems(parseJson(prevRevision.prev_review_comments, []), prevScores)
+        );
+      }
+    } catch (e) {
+      console.warn('Comparison generation failed:', e.message);
+    }
+  }
+  return { markingResultId, progressScore, comparison };
+}
+
+// Background processing of an uploaded revision. Marking a long document takes minutes, longer
+// than a web proxy waits, so the upload request returns at once and the revision moves from
+// 'processing' to 'completed' or 'failed' (with the reason); the tracker refreshes until done.
+const activeRevisionJobs = new Map();
+
+async function processRevision({ revisionId, seriesId, revisionNumber, assignmentId, filePath, originalName, checkType, userId }) {
+  const isMySQL = process.env.DATABASE_URL?.startsWith('mysql:');
+  try {
+    const series = firstRow(await query(
+      'SELECT rs.*, r.criteria, r.total_points, r.name AS rubric_name FROM revision_series rs JOIN rubrics r ON r.id = rs.rubric_id WHERE rs.id = ?',
+      [seriesId]
+    ));
+    if (!series) throw new Error('The revision series no longer exists.');
+
+    let extractedText = '';
+    try {
+      extractedText = await extractTextFromDocument(filePath, originalName);
+      await query('UPDATE assignments SET extracted_text = ?, status = ? WHERE id = ?', [extractedText, 'completed', assignmentId]);
+    } catch (e) {
+      console.warn('Text extraction failed:', e.message);
+      await query('UPDATE assignments SET status = ? WHERE id = ?', ['completed', assignmentId]);
+    }
+
+    const context = { series, seriesId, revisionNumber, assignmentId, extractedText, filePath, originalName, userId, isMySQL };
+    let outcome;
+    if (checkType === 'editing') {
+      outcome = await runEditingCheck(context);
+    } else {
+      const rubricRow = firstRow(await query('SELECT * FROM rubrics WHERE id = ?', [series.rubric_id]));
+      if (!rubricRow) throw new Error('The rubric for this series no longer exists.');
+      outcome = await runFullMarking({ ...context, rubricObj: { ...rubricRow, criteria: parseJson(rubricRow.criteria, rubricRow.criteria) } });
+    }
+
+    await query(
+      `UPDATE revision_submissions SET marking_result_id = ?, progress_score = ?, comparison_json = ?, status = ?, error_message = ? WHERE id = ?`,
+      [outcome.markingResultId, outcome.progressScore, outcome.comparison ? JSON.stringify(outcome.comparison) : null, 'completed', null, revisionId]
+    );
+  } catch (error) {
+    console.error(`Revision ${revisionId} (${checkType}) failed:`, error);
+    const message = String(error?.message || 'Processing failed').slice(0, 1000);
+    await query('UPDATE revision_submissions SET status = ?, error_message = ? WHERE id = ?', ['failed', message, revisionId])
+      .catch((e) => console.error('Could not record the revision failure:', e.message));
+  }
+}
+
+const startRevisionJob = (job) => {
+  const promise = processRevision(job).finally(() => activeRevisionJobs.delete(job.revisionId));
+  activeRevisionJobs.set(job.revisionId, promise);
+  return promise;
+};
+
+// POST /api/revisions/:id/upload — save a new revision and start marking or the editing check.
 router.post('/:id/upload', requireAuth, requireRoles(['management', 'lecturer']), upload.single('file'), async (req, res) => {
   const file = req.file;
   try {
@@ -367,174 +456,55 @@ router.post('/:id/upload', requireAuth, requireRoles(['management', 'lecturer'])
     if (!seriesId) return res.status(400).json({ error: 'Invalid series id' });
 
     const series = firstRow(await query(
-      'SELECT rs.*, r.criteria, r.total_points, r.name AS rubric_name FROM revision_series rs JOIN rubrics r ON r.id = rs.rubric_id WHERE rs.id = ? AND rs.user_id = ?',
+      'SELECT rs.id FROM revision_series rs WHERE rs.id = ? AND rs.user_id = ?',
       [seriesId, req.user.id]
     ));
     if (!series) {
       if (file) fs.unlink(file.path, () => {});
       return res.status(404).json({ error: 'Revision series not found' });
     }
-
     if (!file) return res.status(400).json({ error: 'No file uploaded' });
 
-    // Get current revision count to determine next revision number
-    const countResult = firstRow(await query(
-      'SELECT COUNT(*) AS cnt FROM revision_submissions WHERE series_id = ?',
-      [seriesId]
-    ));
+    const countResult = firstRow(await query('SELECT COUNT(*) AS cnt FROM revision_submissions WHERE series_id = ?', [seriesId]));
     const revisionNumber = (parseInt(countResult?.cnt || countResult?.count || 0)) + 1;
+    const checkType = req.body?.check_type === 'editing' ? 'editing' : 'full';
 
-    // Store the assignment record
     const isMySQL = process.env.DATABASE_URL?.startsWith('mysql:');
-    let assignmentId;
-    if (isMySQL) {
-      const assignResult = await query(
+    const assignResult = isMySQL
+      ? await query(
         'INSERT INTO assignments (filename, file_path, file_size, status, user_id) VALUES (?, ?, ?, ?, ?)',
         [file.originalname, file.path, file.size, 'processing', req.user.id]
-      );
-      assignmentId = getInsertId(assignResult);
-    } else {
-      const assignResult = await query(
+      )
+      : await query(
         'INSERT INTO assignments (filename, file_path, file_size, status, user_id) VALUES ($1, $2, $3, $4, $5) RETURNING id',
         [file.originalname, file.path, file.size, 'processing', req.user.id]
       );
-      assignmentId = assignResult.rows[0].id;
-    }
+    const assignmentId = getInsertId(assignResult);
 
-    // Extract text
-    let extractedText = '';
-    try {
-      extractedText = await extractTextFromDocument(file.path, file.originalname);
-      await query('UPDATE assignments SET extracted_text = ?, status = ? WHERE id = ?',
-        [extractedText, 'completed', assignmentId]);
-    } catch (e) {
-      console.warn('Text extraction failed:', e.message);
-      await query('UPDATE assignments SET status = ? WHERE id = ?', ['completed', assignmentId]);
-    }
-
-    // Get rubric object for marking
-    const rubricRow = firstRow(await query(
-      'SELECT * FROM rubrics WHERE id = ?', [series.rubric_id]
-    ));
-    if (!rubricRow) {
-      return res.status(400).json({ error: 'Rubric no longer exists' });
-    }
-    let rubricCriteria = rubricRow.criteria;
-    if (typeof rubricCriteria === 'string') {
-      try { rubricCriteria = JSON.parse(rubricCriteria); } catch (e) { /* keep as-is */ }
-    }
-    const rubricObj = { ...rubricRow, criteria: rubricCriteria };
-
-    const checkType = req.body?.check_type === 'editing' ? 'editing' : 'full';
-    if (checkType === 'editing') {
-      return await saveEditingRevision({ req, res, series, seriesId, revisionNumber, assignmentId, extractedText, file, isMySQL });
-    }
-
-    // Run standard marking
-    let markingResult;
-    try {
-      markingResult = await generateMarking(extractedText, rubricObj, null, null, null, 'strict', assignmentId);
-    } catch (e) {
-      console.error('Marking failed:', e.message);
-      return res.status(500).json({ error: `AI marking failed: ${e.message}` });
-    }
-
-    // Treatise, thesis or dissertation: detailed comments tied to locations (checked on the next revision).
-    await attachReviewComments({ markingResult, text: extractedText, documentType: markingResult.document_type, rubric: rubricObj });
-
-    const totalPoints = parseFloat(series.total_points) || 1;
-    const progressScore = Math.min(100, Math.round((markingResult.total_score / totalPoints) * 100 * 10) / 10);
-
-    // Store marking result
-    const scoresJson = JSON.stringify(markingResult.scores || []);
-    const correctionsJson = JSON.stringify(markingResult.corrections || []);
-    const languageErrorsJson = JSON.stringify(markingResult.language_errors || []);
-    let markingResultId;
-    if (isMySQL) {
-      const mrResult = await query(
-        `INSERT INTO marking_results (assignment_id, rubric_id, student_name, scores, feedback, total_score,
-          version, is_current, corrections, language_errors, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [assignmentId, series.rubric_id, series.student_name, scoresJson,
-          markingResult.overall_feedback, markingResult.total_score,
-          1, 1, correctionsJson, languageErrorsJson, req.user.id]
-      );
-      markingResultId = getInsertId(mrResult);
-    } else {
-      const mrResult = await query(
-        `INSERT INTO marking_results (assignment_id, rubric_id, student_name, scores, feedback, total_score,
-          version, is_current, corrections, language_errors, user_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
-        [assignmentId, series.rubric_id, series.student_name, scoresJson,
-          markingResult.overall_feedback, markingResult.total_score,
-          1, true, correctionsJson, languageErrorsJson, req.user.id]
-      );
-      markingResultId = mrResult.rows[0].id;
-    }
-    if (markingResult.review_comments?.length && markingResultId) {
-      await query('UPDATE marking_results SET review_comments = ? WHERE id = ?', [JSON.stringify(markingResult.review_comments), markingResultId]);
-    }
-
-    // If this is revision 2+, run comparison with previous revision
-    let comparisonData = null;
-    if (revisionNumber > 1) {
-      try {
-        const prevRevision = firstRow(await query(
-          `SELECT rs.*, a.extracted_text, mr.scores AS prev_scores, mr.review_comments AS prev_review_comments
-           FROM revision_submissions rs
-           JOIN assignments a ON a.id = rs.assignment_id
-           LEFT JOIN marking_results mr ON mr.id = rs.marking_result_id
-           WHERE rs.series_id = ? AND COALESCE(rs.check_type, 'full') = 'full'
-           ORDER BY rs.revision_number DESC LIMIT 1`,
-          [seriesId]
-        ));
-        if (prevRevision) {
-          const prevScores = typeof prevRevision.prev_scores === 'string'
-            ? JSON.parse(prevRevision.prev_scores)
-            : (prevRevision.prev_scores || []);
-          comparisonData = await generateRevisionComparison(
-            prevRevision.extracted_text || '',
-            extractedText,
-            prevScores,
-            markingResult.scores,
-            rubricObj,
-            previousFeedbackItems(parseJson(prevRevision.prev_review_comments, []), prevScores)
-          );
-        }
-      } catch (e) {
-        console.warn('Comparison generation failed:', e.message);
-      }
-    }
-
-    // Store revision submission record
-    const comparisonJson = comparisonData ? JSON.stringify(comparisonData) : null;
-    let revisionSubmissionId;
-    if (isMySQL) {
-      const rvResult = await query(
+    const rvResult = isMySQL
+      ? await query(
         `INSERT INTO revision_submissions (series_id, revision_number, assignment_id, marking_result_id,
-          progress_score, comparison_json) VALUES (?, ?, ?, ?, ?, ?)`,
-        [seriesId, revisionNumber, assignmentId, markingResultId, progressScore, comparisonJson]
-      );
-      revisionSubmissionId = getInsertId(rvResult);
-    } else {
-      const rvResult = await query(
+          progress_score, comparison_json, check_type, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [seriesId, revisionNumber, assignmentId, null, null, null, checkType, 'processing']
+      )
+      : await query(
         `INSERT INTO revision_submissions (series_id, revision_number, assignment_id, marking_result_id,
-          progress_score, comparison_json) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
-        [seriesId, revisionNumber, assignmentId, markingResultId, progressScore, comparisonJson]
+          progress_score, comparison_json, check_type, status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+        [seriesId, revisionNumber, assignmentId, null, null, null, checkType, 'processing']
       );
-      revisionSubmissionId = rvResult.rows[0].id;
-    }
+    const revisionId = getInsertId(rvResult);
 
-    res.json({
+    startRevisionJob({
+      revisionId, seriesId, revisionNumber, assignmentId,
+      filePath: file.path, originalName: file.originalname, checkType, userId: req.user.id
+    });
+
+    res.status(202).json({
       success: true,
+      status: 'processing',
+      check_type: checkType,
       revision_number: revisionNumber,
-      revision_submission_id: revisionSubmissionId,
-      progress_score: progressScore,
-      total_score: markingResult.total_score,
-      total_points: totalPoints,
-      scores: markingResult.scores,
-      overall_feedback: markingResult.overall_feedback,
-      corrections: markingResult.corrections,
-      review_comments: markingResult.review_comments || null,
-      comparison: comparisonData
+      revision_submission_id: revisionId
     });
   } catch (err) {
     if (file) fs.unlink(file.path, () => {});
@@ -542,6 +512,49 @@ router.post('/:id/upload', requireAuth, requireRoles(['management', 'lecturer'])
     res.status(500).json({ error: err.message });
   }
 });
+
+// POST /api/revisions/:id/revisions/:number/retry — run a failed (or interrupted) revision again
+// from its stored file.
+router.post('/:id/revisions/:number/retry', requireAuth, requireRoles(['management', 'lecturer']), async (req, res) => {
+  try {
+    const seriesId = parseInt(req.params.id, 10);
+    const number = parseInt(req.params.number, 10);
+    const series = firstRow(await query('SELECT id FROM revision_series WHERE id = ? AND user_id = ?', [seriesId, req.user.id]));
+    if (!series) return res.status(404).json({ error: 'Series not found' });
+    const revision = firstRow(await query(
+      `SELECT rv.id, rv.revision_number, rv.assignment_id, rv.check_type, rv.status, a.file_path, a.filename
+       FROM revision_submissions rv JOIN assignments a ON a.id = rv.assignment_id
+       WHERE rv.series_id = ? AND rv.revision_number = ?`,
+      [seriesId, number]
+    ));
+    if (!revision) return res.status(404).json({ error: 'Revision not found' });
+    if (activeRevisionJobs.has(revision.id)) return res.status(409).json({ error: 'This revision is still being processed' });
+    if (revision.status === 'completed') return res.status(409).json({ error: 'This revision has already been processed' });
+    if (!revision.file_path || !fs.existsSync(revision.file_path)) {
+      return res.status(410).json({ error: 'The uploaded file is no longer on the server. Please upload it again.' });
+    }
+
+    await query('UPDATE revision_submissions SET status = ?, error_message = ? WHERE id = ?', ['processing', null, revision.id]);
+    startRevisionJob({
+      revisionId: revision.id, seriesId, revisionNumber: revision.revision_number, assignmentId: revision.assignment_id,
+      filePath: revision.file_path, originalName: revision.filename,
+      checkType: revision.check_type === 'editing' ? 'editing' : 'full', userId: req.user.id
+    });
+    res.status(202).json({ success: true, status: 'processing' });
+  } catch (error) {
+    console.error('Revision retry error:', error);
+    res.status(500).json({ error: 'Failed to restart processing' });
+  }
+});
+
+// A revision still 'processing' with no job running here (e.g. the server restarted) was interrupted.
+const revisionStatus = (row) => {
+  const status = row.status || 'completed';
+  if (status === 'processing' && !activeRevisionJobs.has(row.id)) {
+    return { status: 'failed', error_message: 'Processing was interrupted (the server may have restarted). Use Retry to run it again.' };
+  }
+  return { status, error_message: status === 'failed' ? (row.error_message || 'Processing failed.') : null };
+};
 
 // GET /api/revisions — list revision series. Staff see series they created;
 // students see only series linked to their own account (their own uploads).
@@ -608,6 +621,7 @@ router.get('/:id', requireAuth, async (req, res) => {
 
     const revisions = rowsOf(await query(
       `SELECT rv.id, rv.revision_number, rv.progress_score, rv.comparison_json, rv.uploaded_at, rv.check_type,
+              rv.status, rv.error_message,
               mr.scores, mr.feedback AS overall_feedback, mr.total_score, mr.corrections, mr.review_comments,
               mr.language_errors,
               a.filename, a.file_path
@@ -631,6 +645,7 @@ router.get('/:id', requireAuth, async (req, res) => {
         id: r.id,
         revision_number: r.revision_number,
         check_type: r.check_type === 'editing' ? 'editing' : 'full',
+        ...revisionStatus(r),
         progress_score: r.progress_score == null ? null : parseFloat(r.progress_score),
         overall_feedback: r.overall_feedback,
         total_score: r.total_score == null ? null : parseFloat(r.total_score),
@@ -743,7 +758,7 @@ router.post('/:id/chat', requireAuth, requireRoles(['management', 'lecturer']), 
        FROM revision_submissions rv
        JOIN assignments a ON a.id = rv.assignment_id
        LEFT JOIN marking_results mr ON mr.id = rv.marking_result_id
-       WHERE rv.series_id = ?${Number.isFinite(revisionNumber) ? ' AND rv.revision_number = ?' : ''}
+       WHERE rv.series_id = ?${Number.isFinite(revisionNumber) ? ' AND rv.revision_number = ?' : ' AND rv.marking_result_id IS NOT NULL'}
        ORDER BY rv.revision_number DESC LIMIT 1`,
       Number.isFinite(revisionNumber) ? [seriesId, revisionNumber] : [seriesId]
     ));
@@ -798,3 +813,5 @@ module.exports = router;
 // For tests.
 module.exports.generateRevisionComparison = generateRevisionComparison;
 module.exports.previousFeedbackItems = previousFeedbackItems;
+// Wait for background revision processing (tests).
+module.exports.waitForRevisionJobs = () => Promise.all(Array.from(activeRevisionJobs.values()));

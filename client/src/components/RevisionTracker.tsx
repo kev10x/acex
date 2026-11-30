@@ -313,6 +313,60 @@ function ComparisonPanel({ comparison, onRecompare }: { comparison: RevisionComp
   );
 }
 
+// ─── Revision still being processed, or failed ────────────────────────────────
+
+export function PendingRevisionCard({ revision, onRetry }: { revision: RevisionSubmission; onRetry?: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const editing = revision.check_type === 'editing';
+  const failed = revision.status === 'failed';
+  const retry = async () => {
+    if (!onRetry) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onRetry();
+    } catch (e) {
+      setError(getApiErrorMessage(e, 'Could not restart it.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className={`flex flex-wrap items-center gap-3 rounded-xl border px-4 py-3 ${failed ? 'border-red-200 bg-red-50' : 'border-primary-200 bg-primary-50/50'}`}>
+      <span className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full bg-primary-100 text-sm font-bold text-primary-700">
+        {revision.revision_number}
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-semibold text-gray-800">
+          Revision {revision.revision_number}
+          {editing && <span className="ml-2 rounded bg-sky-100 px-1.5 py-0.5 text-xs font-normal text-sky-800">editing check</span>}
+          <span className="ml-2 text-xs font-normal text-gray-400">{revision.filename}</span>
+        </p>
+        {failed ? (
+          <p className="mt-0.5 text-xs text-red-700">Failed: {revision.error_message || 'processing failed.'}</p>
+        ) : (
+          <p className="mt-0.5 flex items-center gap-1.5 text-xs text-gray-600">
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-primary-600" />
+            {editing ? 'Checking spelling, grammar and referencing…' : 'Marking…'} This continues if you leave the page; long documents can take several minutes.
+          </p>
+        )}
+        {error && <p role="alert" className="mt-1 text-xs text-red-700">{error}</p>}
+      </div>
+      {failed && onRetry && (
+        <button
+          type="button"
+          onClick={retry}
+          disabled={busy}
+          className="inline-flex items-center gap-1.5 rounded-md border border-red-300 bg-white px-2.5 py-1 text-xs font-medium text-red-800 hover:bg-red-100 disabled:opacity-50"
+        >
+          {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Retry
+        </button>
+      )}
+    </div>
+  );
+}
+
 // ─── Revision Card ────────────────────────────────────────────────────────────
 
 function RevisionCard({
@@ -463,7 +517,8 @@ function SeriesDetail({
   uploading,
   uploadError,
   readOnly,
-  onRecompare
+  onRecompare,
+  onRetry
 }: {
   series: RevisionSeries & { revisions: RevisionSubmission[] };
   onUpload: (file: File, checkType: RevisionCheckType) => void;
@@ -472,6 +527,7 @@ function SeriesDetail({
   uploadError: string | null;
   readOnly: boolean;
   onRecompare: (revisionNumber: number) => Promise<void>;
+  onRetry: (revisionNumber: number) => Promise<void>;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [expandedRevisions, setExpandedRevisions] = useState<Set<number>>(new Set());
@@ -574,7 +630,7 @@ function SeriesDetail({
             <div className="flex flex-col items-center gap-2">
               <Loader2 className="w-7 h-7 text-primary-500 animate-spin" />
               <p className="text-sm text-gray-500">
-                {checkType === 'editing' ? 'Checking spelling, grammar and referencing… this may take a few minutes for a long document' : 'Marking revision… this may take a moment'}
+                Uploading…
               </p>
             </div>
           ) : (
@@ -604,7 +660,13 @@ function SeriesDetail({
         {series.revisions.length === 0 ? (
           <p className="text-sm text-gray-400">No revisions yet. Upload the first document above.</p>
         ) : (
-          [...series.revisions].reverse().map(rev => (
+          [...series.revisions].reverse().map(rev => (rev.status === 'processing' || rev.status === 'failed') ? (
+            <PendingRevisionCard
+              key={`${rev.id}-${rev.status}`}
+              revision={rev}
+              onRetry={readOnly ? undefined : () => onRetry(rev.revision_number)}
+            />
+          ) : (
             <RevisionCard
               key={rev.id}
               revision={rev}
@@ -617,7 +679,7 @@ function SeriesDetail({
           ))
         )}
       </div>
-      {!readOnly && series.revisions.length > 0 && <RevisionChat series={series} />}
+      {!readOnly && series.revisions.some((r) => !r.status || r.status === 'completed') && <RevisionChat series={series} />}
     </div>
   );
 }
@@ -625,7 +687,8 @@ function SeriesDetail({
 // ─── Lecturer chat about a revision ───────────────────────────────────────────
 
 function RevisionChat({ series }: { series: RevisionSeries & { revisions: RevisionSubmission[] } }) {
-  const latest = series.revisions[series.revisions.length - 1].revision_number;
+  const processed = series.revisions.filter((r) => !r.status || r.status === 'completed');
+  const latest = (processed[processed.length - 1] || series.revisions[series.revisions.length - 1]).revision_number;
   const [revisionNumber, setRevisionNumber] = useState(latest);
   // Follow the newest revision when one is uploaded.
   useEffect(() => { setRevisionNumber(latest); }, [series.id, latest]);
@@ -636,7 +699,7 @@ function RevisionChat({ series }: { series: RevisionSeries & { revisions: Revisi
       contextKey={`series-${series.id}-revision-${revisionNumber}`}
       title={`${series.name}: revision ${revisionNumber}`}
       subtitle={[series.student_name, current?.filename].filter(Boolean).join(' · ') || undefined}
-      headerExtra={series.revisions.length > 1 ? (
+      headerExtra={processed.length > 1 ? (
         <label className="flex items-center gap-2">
           <span className="text-primary-100">Revision</span>
           <select
@@ -644,7 +707,7 @@ function RevisionChat({ series }: { series: RevisionSeries & { revisions: Revisi
             onChange={(e) => setRevisionNumber(Number(e.target.value))}
             className="rounded border-0 bg-primary-600 py-0.5 pl-2 pr-7 text-xs text-white focus:ring-2 focus:ring-white"
           >
-            {[...series.revisions].reverse().map((r) => (
+            {[...processed].reverse().map((r) => (
               <option key={r.revision_number} value={r.revision_number}>
                 {r.revision_number}{r.revision_number === latest ? ' (latest)' : ''}
               </option>
@@ -900,18 +963,32 @@ export default function RevisionTracker({ readOnly = false }: { readOnly?: boole
     if (!readOnly) loadRubrics();
   }, [loadList, loadRubrics, readOnly]);
 
-  const loadDetail = useCallback(async (id: number) => {
-    setLoadingDetail(true);
-    setUploadError(null);
+  const loadDetail = useCallback(async (id: number, silent = false) => {
+    if (!silent) {
+      setLoadingDetail(true);
+      setUploadError(null);
+    }
     try {
       const data = await revisionsApi.getSeriesDetail(id);
       setSelectedDetail({ ...data.series, revisions: data.revisions });
     } catch (err) {
       console.error('Error loading series detail:', err);
     } finally {
-      setLoadingDetail(false);
+      if (!silent) setLoadingDetail(false);
     }
   }, []);
+
+  // Revisions are marked in the background: refresh while any is still processing.
+  const processingCount = selectedDetail?.revisions.filter((r) => r.status === 'processing').length ?? 0;
+  useEffect(() => {
+    if (!selectedSeriesId || processingCount === 0) return undefined;
+    const timer = window.setInterval(() => {
+      loadDetail(selectedSeriesId, true);
+      loadList();
+    }, 8000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedSeriesId, processingCount, loadDetail]);
 
   const handleSelectSeries = (id: number) => {
     setSelectedSeriesId(id);
@@ -1027,6 +1104,10 @@ export default function RevisionTracker({ readOnly = false }: { readOnly?: boole
               onRecompare={async (revisionNumber) => {
                 await revisionsApi.compareAgain(selectedDetail.id, revisionNumber);
                 await loadDetail(selectedDetail.id);
+              }}
+              onRetry={async (revisionNumber) => {
+                await revisionsApi.retryRevision(selectedDetail.id, revisionNumber);
+                await loadDetail(selectedDetail.id, true);
               }}
             />
           )}

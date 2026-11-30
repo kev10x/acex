@@ -1043,6 +1043,21 @@ const initDatabase = async () => {
           console.log('Adding check_type column to revision_submissions table...');
           await query(`ALTER TABLE revision_submissions ADD COLUMN check_type VARCHAR(20) NOT NULL DEFAULT 'full'`);
         }
+
+        // Revision tracker: uploads are processed in the background ('processing' → 'completed' | 'failed')
+        for (const [column, definition] of [['status', "VARCHAR(20) NOT NULL DEFAULT 'completed'"], ['error_message', 'TEXT NULL']]) {
+          const columnCheck = await query(`
+            SELECT COUNT(*) as count
+            FROM information_schema.COLUMNS
+            WHERE table_schema = DATABASE()
+            AND table_name = 'revision_submissions'
+            AND column_name = ?
+          `, [column]);
+          if ((columnCheck.rows?.[0]?.count || columnCheck?.[0]?.count || 0) == 0) {
+            console.log(`Adding ${column} column to revision_submissions table...`);
+            await query(`ALTER TABLE revision_submissions ADD COLUMN ${column} ${definition}`);
+          }
+        }
         
         // Check if batch_id column exists in assignments
         const batchIdCheck = await query(`
@@ -2822,6 +2837,9 @@ const initDatabase = async () => {
         await query(`ALTER TABLE marking_results ADD COLUMN IF NOT EXISTS review_comments JSONB`);
         // Revision tracker: 'full' marking or an 'editing' check (language only)
         await query(`ALTER TABLE revision_submissions ADD COLUMN IF NOT EXISTS check_type VARCHAR(20) NOT NULL DEFAULT 'full'`);
+        // Revision tracker: uploads are processed in the background ('processing' → 'completed' | 'failed')
+        await query(`ALTER TABLE revision_submissions ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'completed'`);
+        await query(`ALTER TABLE revision_submissions ADD COLUMN IF NOT EXISTS error_message TEXT NULL`);
         
         // Check if batch_id column exists in assignments
         const batchIdCheck = await query(`
