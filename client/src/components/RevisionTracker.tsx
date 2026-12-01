@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import ReviewCommentsPanel from './ReviewCommentsPanel';
 import { EditingComparisonPanel, EditingIssuesPanel } from './EditingIssuesPanel';
+import ImprovementsTable from './ImprovementsTable';
 import DocumentChatWidget from './DocumentChatWidget';
 import {
   revisionsApi,
@@ -375,7 +376,8 @@ function RevisionCard({
   baseline,
   isExpanded,
   onToggle,
-  onRecompare
+  onRecompare,
+  onBuildImprovements
 }: {
   revision: RevisionSubmission;
   totalPoints: number;
@@ -383,6 +385,7 @@ function RevisionCard({
   isExpanded: boolean;
   onToggle: () => void;
   onRecompare?: () => Promise<void>;
+  onBuildImprovements?: () => Promise<void>;
 }) {
   // Revision 2+ can always be compared again by staff, also when the comparison failed outright.
   const canCompare = revision.revision_number > 1 && Boolean(onRecompare);
@@ -391,18 +394,20 @@ function RevisionCard({
   const editingComparison = isEditing ? (revision.comparison as unknown as EditingComparison | null) : null;
   const fullComparison = isEditing ? null : revision.comparison;
   const issues = revision.language_errors || [];
-  const [activeTab, setActiveTab] = useState<'scores' | 'feedback' | 'comments' | 'comparison' | 'changes' | 'editing'>(isEditing ? 'editing' : 'scores');
+  const [activeTab, setActiveTab] = useState<'scores' | 'improvements' | 'feedback' | 'comments' | 'comparison' | 'changes' | 'editing'>(isEditing ? 'editing' : 'scores');
   const hasComments = Boolean(revision.review_comments && revision.review_comments.length > 0);
   const tabs = isEditing
     ? ['editing', ...(revision.comparison || canCompare ? ['comparison'] : [])]
     : [
       'scores',
+      'improvements',
       'feedback',
       ...(hasComments ? ['comments'] : []),
       ...(fullComparison || canCompare ? ['comparison'] : []),
       ...(fullComparison?.changes ? ['changes'] : [])
     ];
   const tabLabel: Record<string, string> = {
+    improvements: 'Improvements to be made',
     comments: 'Detailed comments',
     comparison: 'Vs. Previous',
     changes: 'Changes',
@@ -478,6 +483,13 @@ function RevisionCard({
                 footer={canCompare && onRecompare ? <div className="border-t border-gray-100 pt-3"><RecompareButton onRecompare={onRecompare} /></div> : undefined}
               />
             )}
+            {activeTab === 'improvements' && (
+              <ImprovementsTable
+                plan={revision.improvement_plan}
+                title={`Revision ${revision.revision_number} improvements${revision.filename ? ` - ${revision.filename}` : ''}`}
+                onBuild={onBuildImprovements}
+              />
+            )}
             {activeTab === 'scores' && (
               <ScoreTable scores={revision.scores} totalScore={revision.total_score ?? 0} totalPoints={totalPoints} />
             )}
@@ -518,7 +530,8 @@ function SeriesDetail({
   uploadError,
   readOnly,
   onRecompare,
-  onRetry
+  onRetry,
+  onBuildImprovements
 }: {
   series: RevisionSeries & { revisions: RevisionSubmission[] };
   onUpload: (file: File, checkType: RevisionCheckType) => void;
@@ -528,6 +541,7 @@ function SeriesDetail({
   readOnly: boolean;
   onRecompare: (revisionNumber: number) => Promise<void>;
   onRetry: (revisionNumber: number) => Promise<void>;
+  onBuildImprovements: (revisionNumber: number) => Promise<void>;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [expandedRevisions, setExpandedRevisions] = useState<Set<number>>(new Set());
@@ -675,6 +689,7 @@ function SeriesDetail({
               isExpanded={expandedRevisions.has(rev.revision_number)}
               onToggle={() => toggleRevision(rev.revision_number)}
               onRecompare={readOnly ? undefined : () => onRecompare(rev.revision_number)}
+              onBuildImprovements={readOnly ? undefined : () => onBuildImprovements(rev.revision_number)}
             />
           ))
         )}
@@ -979,7 +994,7 @@ export default function RevisionTracker({ readOnly = false }: { readOnly?: boole
   }, []);
 
   // Revisions are marked in the background: refresh while any is still processing.
-  const processingCount = selectedDetail?.revisions.filter((r) => r.status === 'processing').length ?? 0;
+  const processingCount = selectedDetail?.revisions.filter((r) => r.status === 'processing' || r.improvement_plan?.status === 'generating').length ?? 0;
   useEffect(() => {
     if (!selectedSeriesId || processingCount === 0) return undefined;
     const timer = window.setInterval(() => {
@@ -1107,6 +1122,10 @@ export default function RevisionTracker({ readOnly = false }: { readOnly?: boole
               }}
               onRetry={async (revisionNumber) => {
                 await revisionsApi.retryRevision(selectedDetail.id, revisionNumber);
+                await loadDetail(selectedDetail.id, true);
+              }}
+              onBuildImprovements={async (revisionNumber) => {
+                await revisionsApi.buildImprovements(selectedDetail.id, revisionNumber);
                 await loadDetail(selectedDetail.id, true);
               }}
             />

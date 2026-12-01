@@ -217,6 +217,12 @@ module.exports = {
       anthropic: { model: taskModel('anthropic', 'editingCheck', 'small'), maxTokens: 8000, temperature: 0.1 },
       ollama: { model: process.env.OLLAMA_MODEL || 'llama3.2', maxTokens: 4000, temperature: 0.1 }
     },
+    // "Improvements to be made" table for a marked revision (one call).
+    improvementPlan: {
+      openai: { model: taskModel('openai', 'improvementPlan', 'large'), maxTokens: 12000, temperature: 0.2 },
+      anthropic: { model: taskModel('anthropic', 'improvementPlan', 'small'), maxTokens: 8000, temperature: 0.2 },
+      ollama: { model: process.env.OLLAMA_MODEL || 'llama3.2', maxTokens: 4000, temperature: 0.2 }
+    },
     anchorExtraction: {
       openai: { model: taskModel('openai', 'anchorExtraction', 'fast'), maxTokens: 250, temperature: 0.1 },
       anthropic: { model: taskModel('anthropic', 'anchorExtraction', 'fast'), maxTokens: 250, temperature: 0.1 },

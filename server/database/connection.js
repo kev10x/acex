@@ -1048,6 +1048,19 @@ const initDatabase = async () => {
           await query(`ALTER TABLE marking_results ADD COLUMN review_comments JSON`);
         }
 
+        // Revision tracker: "Improvements to be made" table
+        const improvementPlanCheck = await query(`
+          SELECT COUNT(*) as count
+          FROM information_schema.COLUMNS
+          WHERE table_schema = DATABASE()
+          AND table_name = 'marking_results'
+          AND column_name = 'improvement_plan'
+        `);
+        if ((improvementPlanCheck.rows?.[0]?.count || improvementPlanCheck?.[0]?.count || 0) == 0) {
+          console.log('Adding improvement_plan column to marking_results table...');
+          await query(`ALTER TABLE marking_results ADD COLUMN improvement_plan JSON`);
+        }
+
         // Revision tracker: 'full' marking or an 'editing' check (language only)
         const revisionCheckTypeCheck = await query(`
           SELECT COUNT(*) as count
@@ -2868,6 +2881,8 @@ const initDatabase = async () => {
         await query(`CREATE INDEX IF NOT EXISTS idx_marking_jobs_user ON marking_jobs (user_id, created_at)`);
         // Detailed review comments (treatise, thesis, dissertation)
         await query(`ALTER TABLE marking_results ADD COLUMN IF NOT EXISTS review_comments JSONB`);
+        // Revision tracker: "Improvements to be made" table
+        await query(`ALTER TABLE marking_results ADD COLUMN IF NOT EXISTS improvement_plan JSONB`);
         // Revision tracker: 'full' marking or an 'editing' check (language only)
         await query(`ALTER TABLE revision_submissions ADD COLUMN IF NOT EXISTS check_type VARCHAR(20) NOT NULL DEFAULT 'full'`);
         // Revision tracker: uploads are processed in the background ('processing' → 'completed' | 'failed')

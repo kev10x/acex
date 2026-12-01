@@ -2701,6 +2701,22 @@ export interface EditingComparison {
 
 export type RevisionCheckType = 'full' | 'editing';
 
+/** One row of "Improvements to be made". */
+export interface ImprovementRow {
+  id: number;
+  section: string;
+  issue: string;
+  change: string;
+  priority: 'high' | 'medium' | 'low';
+  criterion: string | null;
+}
+
+/** The table once built, or its build status. */
+export type ImprovementPlan =
+  | { rows: ImprovementRow[]; generated_at: string; status?: undefined }
+  | { status: 'generating'; started_at?: string; rows?: undefined }
+  | { status: 'failed'; error?: string; rows?: undefined };
+
 export interface RevisionSubmission {
   id: number;
   revision_number: number;
@@ -2716,6 +2732,7 @@ export interface RevisionSubmission {
   scores: RevisionScore[];
   corrections: unknown[];
   review_comments?: ReviewComment[] | null;
+  improvement_plan?: ImprovementPlan | null;
   comparison: RevisionComparison | null;
   filename: string;
   uploaded_at: string;
@@ -2787,6 +2804,12 @@ export const revisionsApi = {
       revision_number: number;
       revision_submission_id: number;
     };
+  },
+
+  // Build (or rebuild) the "Improvements to be made" table; it is built in the background.
+  buildImprovements: async (seriesId: number, revisionNumber: number) => {
+    const response = await api.post<{ success: boolean; improvement_plan: ImprovementPlan }>(`/revisions/${seriesId}/revisions/${revisionNumber}/improvements`);
+    return response.data;
   },
 
   // Run a failed or interrupted revision again from its stored file.
