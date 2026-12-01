@@ -13,6 +13,7 @@ const { diffRevisions } = require('../services/revisionDiffService');
 const { attachReviewComments } = require('../services/reviewCommentsService');
 const { answerDocumentQuestion } = require('../services/documentChatService');
 const { generateEditingCheck, compareEditing, summaryText } = require('../services/editingCheckService');
+const { generateImprovementPlan } = require('../services/improvementPlanService');
 const { findPhrasePages, reviewAnchorPhrase } = require('../services/pdfAnnotator');
 
 const router = express.Router();
@@ -345,6 +346,37 @@ async function runEditingCheck({ series, seriesId, revisionNumber, assignmentId,
 }
 
 // Full marking against the rubric, compared with the previous full marking.
+// Earlier feedback the student has not (fully) dealt with, from the revision comparison.
+const outstandingFeedback = (comparison) => (Array.isArray(comparison?.previous_feedback) ? comparison.previous_feedback : [])
+  .filter((item) => item.status === 'not_addressed' || item.status === 'partly_addressed');
+
+// Stored as { rows, generated_at } when ready, or { status: 'generating' | 'failed', ... }.
+async function saveImprovementPlan({ markingResultId, text, scores, overallFeedback, reviewComments, corrections, languageIssueCount, comparison }) {
+  if (!markingResultId) return null;
+  try {
+    const plan = await generateImprovementPlan({
+      text, scores, overallFeedback, reviewComments, corrections, languageIssueCount,
+      outstanding: outstandingFeedback(comparison)
+    });
+    await query('UPDATE marking_results SET improvement_plan = ? WHERE id = ?', [JSON.stringify(plan), markingResultId]);
+    return plan;
+  } catch (error) {
+    const failed = { status: 'failed', error: String(error?.message || 'The improvement plan could not be built.').slice(0, 500) };
+    await query('UPDATE marking_results SET improvement_plan = ? WHERE id = ?', [JSON.stringify(failed), markingResultId]).catch(() => {});
+    throw error;
+  }
+}
+
+const activePlanJobs = new Map();
+
+// A plan left 'generating' by a job that is no longer running (e.g. after a restart) failed.
+const improvementPlanView = (plan, markingResultId) => {
+  if (plan?.status === 'generating' && !activePlanJobs.has(Number(markingResultId))) {
+    return { status: 'failed', error: 'Building the table was interrupted. Please try again.' };
+  }
+  return plan || null;
+};
+
 async function runFullMarking({ series, seriesId, revisionNumber, assignmentId, extractedText, rubricObj, userId, isMySQL }) {
   const markingResult = await generateMarking(extractedText, rubricObj, null, null, null, 'strict', assignmentId);
 
@@ -394,6 +426,18 @@ async function runFullMarking({ series, seriesId, revisionNumber, assignmentId, 
       console.warn('Comparison generation failed:', e.message);
     }
   }
+  // "Improvements to be made" table (non-fatal: it can be generated later from the tracker).
+  await saveImprovementPlan({
+    markingResultId,
+    text: extractedText,
+    scores: markingResult.scores || [],
+    overallFeedback: markingResult.overall_feedback,
+    reviewComments: markingResult.review_comments || [],
+    corrections: markingResult.corrections || [],
+    languageIssueCount: (markingResult.language_errors || []).length,
+    comparison
+  }).catch((e) => console.warn('Improvement plan failed (non-fatal):', e.message));
+
   return { markingResultId, progressScore, comparison };
 }
 
@@ -513,6 +557,53 @@ router.post('/:id/upload', requireAuth, requireRoles(['management', 'lecturer'])
   }
 });
 
+// POST /api/revisions/:id/revisions/:number/improvements — (re)build the "Improvements to be
+// made" table for a marked revision (e.g. one marked before the table existed).
+router.post('/:id/revisions/:number/improvements', requireAuth, requireRoles(['management', 'lecturer']), async (req, res) => {
+  try {
+    const seriesId = parseInt(req.params.id, 10);
+    const number = parseInt(req.params.number, 10);
+    const series = firstRow(await query('SELECT id FROM revision_series WHERE id = ? AND user_id = ?', [seriesId, req.user.id]));
+    if (!series) return res.status(404).json({ error: 'Series not found' });
+    const revision = firstRow(await query(
+      `SELECT rv.marking_result_id, rv.check_type, rv.comparison_json, a.extracted_text,
+              mr.scores, mr.feedback, mr.review_comments, mr.corrections, mr.language_errors
+       FROM revision_submissions rv
+       JOIN assignments a ON a.id = rv.assignment_id
+       LEFT JOIN marking_results mr ON mr.id = rv.marking_result_id
+       WHERE rv.series_id = ? AND rv.revision_number = ?`,
+      [seriesId, number]
+    ));
+    if (!revision || !revision.marking_result_id) return res.status(404).json({ error: 'Marked revision not found' });
+    if (revision.check_type === 'editing') {
+      return res.status(400).json({ error: 'An editing check has no rubric marking; its issues are already listed by chapter.' });
+    }
+    const markingResultId = Number(revision.marking_result_id);
+    if (activePlanJobs.has(markingResultId)) return res.status(409).json({ error: 'The table is already being built' });
+
+    // Built in the background (one long AI call can outlast the web proxy); the tracker refreshes.
+    const generating = { status: 'generating', started_at: new Date().toISOString() };
+    await query('UPDATE marking_results SET improvement_plan = ? WHERE id = ?', [JSON.stringify(generating), markingResultId]);
+    const job = saveImprovementPlan({
+      markingResultId,
+      text: revision.extracted_text || '',
+      scores: parseJson(revision.scores, []) || [],
+      overallFeedback: revision.feedback || '',
+      reviewComments: parseJson(revision.review_comments, []) || [],
+      corrections: parseJson(revision.corrections, []) || [],
+      languageIssueCount: (parseJson(revision.language_errors, []) || []).length,
+      comparison: parseJson(revision.comparison_json, null)
+    })
+      .catch((e) => console.warn('Improvement plan failed:', e.message))
+      .finally(() => activePlanJobs.delete(markingResultId));
+    activePlanJobs.set(markingResultId, job);
+    res.status(202).json({ success: true, improvement_plan: generating });
+  } catch (error) {
+    console.error('Improvement plan error:', error);
+    res.status(500).json({ error: 'Could not start building the improvement plan' });
+  }
+});
+
 // POST /api/revisions/:id/revisions/:number/retry — run a failed (or interrupted) revision again
 // from its stored file.
 router.post('/:id/revisions/:number/retry', requireAuth, requireRoles(['management', 'lecturer']), async (req, res) => {
@@ -620,10 +711,10 @@ router.get('/:id', requireAuth, async (req, res) => {
     if (!series) return res.status(404).json({ error: 'Series not found' });
 
     const revisions = rowsOf(await query(
-      `SELECT rv.id, rv.revision_number, rv.progress_score, rv.comparison_json, rv.uploaded_at, rv.check_type,
+      `SELECT rv.id, rv.revision_number, rv.progress_score, rv.comparison_json, rv.uploaded_at, rv.check_type, rv.marking_result_id,
               rv.status, rv.error_message,
               mr.scores, mr.feedback AS overall_feedback, mr.total_score, mr.corrections, mr.review_comments,
-              mr.language_errors,
+              mr.language_errors, mr.improvement_plan,
               a.filename, a.file_path
        FROM revision_submissions rv
        JOIN assignments a ON a.id = rv.assignment_id
@@ -653,6 +744,7 @@ router.get('/:id', requireAuth, async (req, res) => {
         scores: scores || [],
         corrections: corrections || [],
         review_comments: parseJson(r.review_comments, null),
+        improvement_plan: improvementPlanView(parseJson(r.improvement_plan, null), r.marking_result_id),
         comparison,
         filename: r.filename,
         uploaded_at: r.uploaded_at
@@ -814,4 +906,4 @@ module.exports = router;
 module.exports.generateRevisionComparison = generateRevisionComparison;
 module.exports.previousFeedbackItems = previousFeedbackItems;
 // Wait for background revision processing (tests).
-module.exports.waitForRevisionJobs = () => Promise.all(Array.from(activeRevisionJobs.values()));
+module.exports.waitForRevisionJobs = () => Promise.all([...activeRevisionJobs.values(), ...activePlanJobs.values()]);
