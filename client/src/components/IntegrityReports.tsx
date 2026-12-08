@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, CheckCircle2, Download, Eye, Loader2, RotateCcw, ShieldCheck, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Download, Eye, FileText, Loader2, RotateCcw, ShieldCheck, X } from 'lucide-react';
+import DocumentPreviewPane from './DocumentPreviewPane';
 import {
   integrityAPI,
   IntegrityAttempt,
@@ -50,6 +51,7 @@ function AttemptDetail({ attemptId, onClose, onChanged }: { attemptId: number; o
   const [error, setError] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [reopening, setReopening] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -82,8 +84,8 @@ function AttemptDetail({ attemptId, onClose, onChanged }: { attemptId: number; o
   const hiddenCount = (data?.events.length || 0) - events.length;
 
   // Portal to <body>: the workspace container would otherwise offset a fixed-position drawer.
-  return createPortal(
-    <div className="fixed inset-0 z-50 flex justify-end bg-gray-900/40" onClick={onClose}>
+  const drawer = createPortal(
+    <div className={`fixed inset-0 z-50 flex justify-end bg-gray-900/40 ${previewOpen ? 'sm:pr-[min(48rem,55vw)]' : ''}`} onClick={onClose}>
       <div className="h-full w-full max-w-xl overflow-y-auto bg-white shadow-xl" onClick={(e) => e.stopPropagation()}>
         <div className="sticky top-0 flex items-center justify-between border-b border-gray-100 bg-white px-5 py-4">
           <div className="min-w-0">
@@ -122,7 +124,15 @@ function AttemptDetail({ attemptId, onClose, onChanged }: { attemptId: number; o
             <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
               <dt className="text-gray-500">Started</dt><dd className="text-gray-800">{formatTime(data.attempt.started_at)}</dd>
               <dt className="text-gray-500">Ended</dt><dd className="text-gray-800">{formatTime(data.attempt.ended_at)}</dd>
-              <dt className="text-gray-500">Submission</dt><dd className="text-gray-800">{data.attempt.submission_code || '—'}</dd>
+              <dt className="text-gray-500">Submission</dt>
+              <dd className="flex flex-wrap items-center gap-2 text-gray-800">
+                {data.attempt.submission_code || '—'}
+                {data.attempt.submission_code && (
+                  <button type="button" onClick={() => setPreviewOpen(true)} className="inline-flex items-center gap-1 rounded bg-primary-50 px-1.5 py-0.5 text-xs font-medium text-primary-700 ring-1 ring-inset ring-primary-200 hover:bg-primary-100">
+                    <FileText className="h-3 w-3" /> Preview submission
+                  </button>
+                )}
+              </dd>
               <dt className="text-gray-500">IP addresses</dt>
               <dd className="text-gray-800">{data.attempt.ip_addresses.map((entry) => entry.ip).join(', ') || '—'}</dd>
               <dt className="text-gray-500">Browser</dt><dd className="break-words text-xs text-gray-600">{data.attempt.user_agent || '—'}</dd>
@@ -155,6 +165,20 @@ function AttemptDetail({ attemptId, onClose, onChanged }: { attemptId: number; o
       </div>
     </div>,
     document.body
+  );
+  return (
+    <>
+      {drawer}
+      {previewOpen && data?.attempt.submission_code && createPortal(
+        <DocumentPreviewPane
+          title={`Submission ${data.attempt.submission_code}`}
+          subtitle={data.attempt.student_name || undefined}
+          load={() => integrityAPI.previewAttemptDocument(attemptId)}
+          onClose={() => setPreviewOpen(false)}
+        />,
+        document.body
+      )}
+    </>
   );
 }
 

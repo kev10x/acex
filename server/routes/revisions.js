@@ -16,6 +16,7 @@ const { generateEditingCheck, compareEditing, summaryText } = require('../servic
 const { generateImprovementPlan } = require('../services/improvementPlanService');
 const addonService = require('../services/addonService');
 const { findPhrasePages, reviewAnchorPhrase } = require('../services/pdfAnnotator');
+const { sendDocumentPreview } = require('../services/documentPreviewService');
 
 const router = express.Router();
 
@@ -725,6 +726,35 @@ router.get('/', requireAuth, async (req, res) => {
   } catch (err) {
     console.error('Error listing revision series:', err);
     res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/revisions/:id/revisions/:number/document — preview of an uploaded draft (a PDF inline,
+// other documents as text). Staff see their own series; students the series linked to them.
+router.get('/:id/revisions/:number/document', requireAuth, async (req, res) => {
+  try {
+    const isStudent = normalizeRole(req.user.role) === 'student';
+    const series = firstRow(await query(
+      `SELECT id FROM revision_series WHERE id = ? AND ${isStudent ? 'student_user_id' : 'user_id'} = ?`,
+      [parseInt(req.params.id, 10), req.user.id]
+    ));
+    if (!series) return res.status(404).json({ error: 'Series not found' });
+    const revision = firstRow(await query(
+      `SELECT a.filename, a.file_path, a.extracted_text
+       FROM revision_submissions rv JOIN assignments a ON a.id = rv.assignment_id
+       WHERE rv.series_id = ? AND rv.revision_number = ?`,
+      [series.id, parseInt(req.params.number, 10)]
+    ));
+    if (!revision) return res.status(404).json({ error: 'Revision not found' });
+    return await sendDocumentPreview(res, {
+      filePath: revision.file_path,
+      filename: revision.filename,
+      extractedText: revision.extracted_text,
+      extract: extractTextFromDocument
+    });
+  } catch (error) {
+    console.error('Revision document preview error:', error);
+    if (!res.headersSent) res.status(500).json({ error: 'Failed to load the document preview' });
   }
 });
 

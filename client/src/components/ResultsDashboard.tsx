@@ -20,6 +20,7 @@ import { hasAddon } from '../utils/addons';
 import ReviewCommentsPanel from './ReviewCommentsPanel';
 import EditableFeedback from './EditableFeedback';
 import DocumentChatWidget from './DocumentChatWidget';
+import DocumentPreviewPane, { type PreviewTarget } from './DocumentPreviewPane';
 
 type GroupByOption = 'none' | 'rubric' | 'date' | 'folder';
 
@@ -71,6 +72,11 @@ const ResultsDashboard: React.FC = () => {
     recentResults: number;
   } | null>(null);
   const [selectedResult, setSelectedResult] = useState<MarkingResult | null>(null);
+  // Document preview beside the marking details (null: closed).
+  const [preview, setPreview] = useState<{ target: PreviewTarget | null } | null>(null);
+  useEffect(() => { setPreview(null); }, [selectedResult?.id]);
+  const openPreview = (target?: { page?: number | null; quote?: string | null }) =>
+    setPreview({ target: target ? { ...target, key: Date.now() } : null });
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [analytics, setAnalytics] = useState<any>(null);
   const [showAnalytics, setShowAnalytics] = useState(false);
@@ -1473,9 +1479,19 @@ const ResultsDashboard: React.FC = () => {
       </div>
 
       {/* Result Detail Modal */}
+      {selectedResult && preview && (
+        <DocumentPreviewPane
+          key={selectedResult.id}
+          title={selectedResult.filename || 'Document'}
+          subtitle={[selectedResult.custom_name || selectedResult.student_name, selectedResult.rubric_name].filter(Boolean).join(' · ') || undefined}
+          load={() => resultsAPI.getPreview(selectedResult.id)}
+          target={preview.target}
+          onClose={() => setPreview(null)}
+        />
+      )}
       {selectedResult && (
-        <div className="fixed inset-0 bg-gray-600 bg-opacity-50 overflow-y-auto h-full w-full z-50">
-          <div className="relative top-10 mx-auto w-11/12 rounded-md border bg-white p-6 shadow-lg max-h-[90vh] overflow-y-auto md:w-11/12 lg:w-5/6 xl:w-4/5 2xl:w-3/4">
+        <div className={`fixed inset-0 bg-gray-600 bg-opacity-50 overflow-y-auto h-full w-full z-50 ${preview ? 'sm:pr-[min(48rem,55vw)]' : ''}`}>
+          <div className={`relative top-10 mx-auto w-11/12 rounded-md border bg-white p-6 shadow-lg max-h-[90vh] overflow-y-auto ${preview ? '' : 'md:w-11/12 lg:w-5/6 xl:w-4/5 2xl:w-3/4'}`}>
             <div className="mt-3">
               <div className="flex justify-between items-center mb-6">
                 <div>
@@ -1508,6 +1524,14 @@ const ResultsDashboard: React.FC = () => {
                       >
                         <Eye className="w-3 h-3" />
                         Original
+                      </button>
+                      <button
+                        onClick={() => openPreview()}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-white bg-primary-600 border border-primary-600 rounded hover:bg-primary-700 flex-shrink-0"
+                        title="Show the document beside the marking"
+                      >
+                        <FileText className="w-3 h-3" />
+                        Preview
                       </button>
                     </div>
                     {(selectedResult.custom_name || selectedResult.student_name) && (
@@ -2105,6 +2129,7 @@ const ResultsDashboard: React.FC = () => {
                     comments={selectedResult.review_comments || []}
                     title={[selectedResult.student_name, selectedResult.filename].filter(Boolean).join(' – ') || undefined}
                     onSave={canModerate ? (comments) => saveComments(selectedResult, { review_comments: comments }) : undefined}
+                    onLocate={openPreview}
                   />
                 )}
 

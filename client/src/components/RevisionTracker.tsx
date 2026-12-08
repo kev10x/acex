@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  FileText,
   FolderOpen,
   Loader2,
   Pencil,
@@ -20,6 +21,7 @@ import ReviewCommentsPanel from './ReviewCommentsPanel';
 import { EditingComparisonPanel, EditingIssuesPanel } from './EditingIssuesPanel';
 import ImprovementsTable from './ImprovementsTable';
 import DocumentChatWidget from './DocumentChatWidget';
+import DocumentPreviewPane, { type PreviewTarget } from './DocumentPreviewPane';
 import {
   revisionsApi,
   type RevisionChanges,
@@ -394,7 +396,8 @@ function RevisionCard({
   onToggle,
   onRecompare,
   onBuildImprovements,
-  onDelete
+  onDelete,
+  onPreview
 }: {
   revision: RevisionSubmission;
   totalPoints: number;
@@ -404,6 +407,8 @@ function RevisionCard({
   onRecompare?: () => Promise<void>;
   onBuildImprovements?: () => Promise<void>;
   onDelete?: () => Promise<void>;
+  /** Open the draft in the preview pane, optionally at a comment's page or words. */
+  onPreview?: (target?: { page?: number | null; quote?: string | null }) => void;
 }) {
   const { user } = useAuth();
   // Numbered within its chapter (the whole document when the series has no chapters).
@@ -481,6 +486,15 @@ function RevisionCard({
       {isExpanded && (
         <div className="border-t border-gray-200">
           <div className="flex overflow-x-auto border-b border-gray-200 bg-gray-50">
+            {onPreview && (
+              <button
+                type="button"
+                onClick={() => onPreview()}
+                className="order-last ml-auto inline-flex flex-shrink-0 items-center gap-1 whitespace-nowrap px-3 py-2 text-xs font-semibold text-primary-700 hover:bg-white"
+              >
+                <FileText className="h-3.5 w-3.5" /> Preview document
+              </button>
+            )}
             {tabs.map(tab => (
               <button
                 key={tab}
@@ -497,7 +511,7 @@ function RevisionCard({
           </div>
           <div className="p-3 sm:p-4 bg-white">
             {activeTab === 'editing' && (
-              <EditingIssuesPanel issues={issues} title={`Revision ${number}${revision.filename ? ` – ${revision.filename}` : ''}: editing issues`} />
+              <EditingIssuesPanel issues={issues} title={`Revision ${number}${revision.filename ? ` – ${revision.filename}` : ''}: editing issues`} onLocate={onPreview} />
             )}
             {activeTab === 'comparison' && editingComparison && (
               <EditingComparisonPanel
@@ -521,7 +535,7 @@ function RevisionCard({
               </p>
             )}
             {activeTab === 'comments' && revision.review_comments && (
-              <ReviewCommentsPanel comments={revision.review_comments} title={`Revision ${number}${revision.filename ? ` – ${revision.filename}` : ''}`} />
+              <ReviewCommentsPanel comments={revision.review_comments} title={`Revision ${number}${revision.filename ? ` – ${revision.filename}` : ''}`} onLocate={onPreview} />
             )}
             {activeTab === 'comparison' && fullComparison && (
               <ComparisonPanel comparison={fullComparison} onRecompare={canCompare ? onRecompare : undefined} />
@@ -659,6 +673,9 @@ function SeriesDetail({
   const [expandedRevisions, setExpandedRevisions] = useState<Set<number>>(new Set());
   const [view, setView] = useState<TrackView>(series.tracks.length ? 'overview' : 'whole');
   const [trackError, setTrackError] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ revision: RevisionSubmission; target: PreviewTarget | null } | null>(null);
+  const openPreview = (revision: RevisionSubmission) => (target?: { page?: number | null; quote?: string | null }) =>
+    setPreview({ revision, target: target ? { ...target, key: Date.now() } : null });
   const hasChapters = series.tracks.length > 0;
 
   // A chapter that was deleted (or another series) falls back to a view that exists.
@@ -916,6 +933,7 @@ function SeriesDetail({
                 onRecompare={readOnly ? undefined : () => onRecompare(rev.revision_number)}
                 onBuildImprovements={readOnly ? undefined : () => onBuildImprovements(rev.revision_number)}
                 onDelete={readOnly ? undefined : () => onDeleteRevision(rev, `revision ${draftNumberOf(rev)} of ${viewName}`)}
+                onPreview={openPreview(rev)}
               />
             ))
           )}
@@ -923,6 +941,16 @@ function SeriesDetail({
       )}
       {!readOnly && view !== 'overview' && hasAddon(user, 'document_chat') && revisions.some((r) => !r.status || r.status === 'completed') && (
         <RevisionChat series={series} revisions={revisions} scope={hasChapters ? viewName : null} />
+      )}
+      {preview && (
+        <DocumentPreviewPane
+          key={preview.revision.id}
+          title={preview.revision.filename || `Revision ${draftNumberOf(preview.revision)}`}
+          subtitle={`${series.name} · ${preview.revision.track_id != null ? `${series.tracks.find((t) => t.id === preview.revision.track_id)?.name || 'Chapter'} · ` : ''}revision ${draftNumberOf(preview.revision)}`}
+          load={() => revisionsApi.previewDocument(series.id, preview.revision.revision_number)}
+          target={preview.target}
+          onClose={() => setPreview(null)}
+        />
       )}
     </div>
   );

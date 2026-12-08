@@ -561,6 +561,8 @@ export const resultsAPI = {
   getAnnotatedPDF: (resultId: number) => api.get(`/results/annotated-pdf/${resultId}`, { responseType: 'blob' }),
   getCommentedDocx: (resultId: number) => api.get(`/results/commented-docx/${resultId}`, { responseType: 'blob' }),
   getOriginalDocument: (resultId: number) => api.get(`/results/original/${resultId}`, { responseType: 'blob' }),
+  // Preview pane: a PDF, or JSON { kind: 'text', text } for other documents (both as a blob).
+  getPreview: (resultId: number) => api.get<Blob>(`/results/preview/${resultId}`, { responseType: 'blob' }),
   getAnalyticsOverview: () => api.get('/results/analytics/overview'),
   getManagementPerformance: () => api.get<ManagementPerformanceResponse>('/results/analytics/management-performance'),
   getCriteriaAnalytics: (rubricId: number) => api.get(`/results/analytics/criteria/${rubricId}`),
@@ -885,6 +887,9 @@ export const integrityAPI = {
     api.get<{ success: boolean; assessment: { id: number; code: string; title: string }; settings: IntegritySettings | null; attempts: IntegrityAttempt[] }>(`/assessments/attempts/assessment/${publishedId}`),
   getAttempt: (attemptId: number) =>
     api.get<{ success: boolean; attempt: IntegrityAttempt; events: IntegrityEvent[] }>(`/assessments/attempts/attempt/${attemptId}`),
+  // Preview pane for the submitted document (a PDF, or JSON text for other documents).
+  previewAttemptDocument: (attemptId: number) =>
+    api.get<Blob>(`/assessments/attempts/attempt/${attemptId}/document`, { responseType: 'blob' }),
   exportCsv: (publishedId: number) =>
     api.get(`/assessments/attempts/assessment/${publishedId}/export.csv`, { responseType: 'blob' }),
   updateSettings: (publishedId: number, settings: IntegritySettingsInput) =>
@@ -2939,6 +2944,10 @@ export const revisionsApi = {
     const response = await api.post<{ success: boolean; improvement_plan: ImprovementPlan }>(`/revisions/${seriesId}/revisions/${revisionNumber}/improvements`);
     return response.data;
   },
+
+  // Preview pane for an uploaded draft (a PDF, or JSON text for other documents).
+  previewDocument: (seriesId: number, revisionNumber: number) =>
+    api.get<Blob>(`/revisions/${seriesId}/revisions/${revisionNumber}/document`, { responseType: 'blob' }),
 
   // Run a failed or interrupted revision again from its stored file.
   retryRevision: async (seriesId: number, revisionNumber: number) => {

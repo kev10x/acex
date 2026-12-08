@@ -77,6 +77,12 @@ function setup() {
       db.revisions.push({ id, series_id: params[0], revision_number: params[1], assignment_id: params[2], track_id: params[8], status: 'processing' });
       return { insertId: id, rows: [{ id }] };
     }
+    if (q.startsWith('SELECT id FROM revision_series WHERE id = ? AND student_user_id = ?')) return db.series.filter((x) => x.id === params[0] && x.student_user_id === params[1]);
+    if (q.startsWith('SELECT a.filename, a.file_path, a.extracted_text FROM revision_submissions rv')) {
+      const r = db.revisions.find((x) => x.series_id === params[0] && x.revision_number === params[1]);
+      const a = r && db.assignments.find((x) => x.id === r.assignment_id);
+      return a ? [{ filename: a.filename, file_path: a.file_path, extracted_text: 'Draft text of ' + a.filename }] : [];
+    }
     // Detail
     if (q.startsWith('SELECT rs.*, r.name AS rubric_name, r.total_points, r.criteria')) {
       return db.series.filter((s) => s.id === params[0] && s.user_id === params[1]).map((s) => ({ ...s, rubric_name: 'Thesis rubric', total_points: 100, criteria: '[]' }));
@@ -173,4 +179,14 @@ test('chapters: add, rename, upload a draft into one (numbers stay unique), list
   assert.equal(removed.body.deleted_revisions, 1);
   assert.deepEqual(db.revisions.map((r) => r.revision_number), [1, 2], 'its drafts are deleted; the whole-document drafts stay');
   assert.equal(db.tracks.some((tr) => tr.id === trackId), false);
+});
+
+test('a draft can be previewed by its lecturer (and not by others)', async (t) => {
+  const { app, restore } = setup();
+  t.after(restore);
+  const res = await request(app).get('/revisions/3/revisions/2/document');
+  assert.equal(res.status, 200);
+  assert.deepEqual([res.body.kind, res.body.text], ['text', 'Draft text of v2.txt']);
+  assert.equal((await request(app).get('/revisions/3/revisions/9/document')).status, 404);
+  assert.equal((await request(app).get('/revisions/4/revisions/1/document')).status, 404);
 });

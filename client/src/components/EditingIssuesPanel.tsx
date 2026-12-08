@@ -20,7 +20,12 @@ const TypeBadge = ({ type }: { type: string }) => (
 );
 
 /** Editing-check issues listed by chapter, with a filter by issue type. */
-export function EditingIssuesPanel({ issues, title }: { issues: EditingIssue[]; title?: string }) {
+export function EditingIssuesPanel({ issues, title, onLocate }: {
+  issues: EditingIssue[];
+  title?: string;
+  /** Show the issue in the document preview (its page, or its words). */
+  onLocate?: (target: { page?: number | null; quote?: string | null }) => void;
+}) {
   const [type, setType] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const counts = useMemo(() => countByType(issues), [issues]);
@@ -83,9 +88,14 @@ export function EditingIssuesPanel({ issues, title }: { issues: EditingIssue[]; 
                     <span className="mx-1.5 text-gray-400">→</span>
                     <span className="text-emerald-800">{issue.correction}</span>
                   </p>
-                  {(issue.explanation || issue.section || issue.page) && (
+                  {(issue.explanation || issue.section || issue.page || onLocate) && (
                     <p className="mt-0.5 text-xs text-gray-500">
                       {[issue.explanation, issue.section, issue.page ? `p. ${issue.page}` : null].filter(Boolean).join(' · ')}
+                      {onLocate && issue.error_text && (
+                        <button type="button" onClick={() => onLocate({ page: issue.page ?? null, quote: issue.error_text })} className="ml-2 font-medium text-primary-700 hover:underline">
+                          Show in document
+                        </button>
+                      )}
                     </p>
                   )}
                 </div>
