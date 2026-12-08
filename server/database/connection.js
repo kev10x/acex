@@ -1032,6 +1032,14 @@ const initDatabase = async () => {
             PRIMARY KEY (organisation_id, addon_id)
           )
         `);
+        // Each add-on's setup answers (house style, course monitoring plan, ...)
+        const addonConfigCheck = await query(`
+          SELECT COUNT(*) as count FROM information_schema.COLUMNS
+          WHERE table_schema = DATABASE() AND table_name = 'organisation_addons' AND column_name = 'config_json'
+        `);
+        if ((addonConfigCheck.rows?.[0]?.count || addonConfigCheck?.[0]?.count || 0) === 0) {
+          await query(`ALTER TABLE organisation_addons ADD COLUMN config_json TEXT NULL`);
+        }
 
         // Background marking jobs (marking takes longer than the web proxy waits)
         await query(`
@@ -2892,6 +2900,8 @@ const initDatabase = async () => {
             PRIMARY KEY (organisation_id, addon_id)
           )
         `);
+        // Each add-on's setup answers (house style, course monitoring plan, ...)
+        await query(`ALTER TABLE organisation_addons ADD COLUMN IF NOT EXISTS config_json TEXT NULL`);
 
         // Background marking jobs (marking takes longer than the web proxy waits)
         await query(`

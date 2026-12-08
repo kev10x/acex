@@ -41,7 +41,7 @@ const splitParts = (text) => {
   return parts;
 };
 
-const buildPrompt = (part, index, total) => `You are a careful copy-editor checking part ${index + 1} of ${total} of a student's document.
+const buildPrompt = (part, index, total, houseStyle = null) => `You are a careful copy-editor checking part ${index + 1} of ${total} of a student's document.
 
 Check ONLY language and presentation:
 - spelling (including typos and wrong words that are real words, e.g. "there"/"their")
@@ -53,8 +53,7 @@ Check ONLY language and presentation:
 - formatting (heading numbering, list formatting, spacing visible in the text)
 
 Do NOT comment on the content, argument, structure, research or marks.
-Keep the document's own variety of English (for example British or South African spelling): never "correct" it to another variety, but do report inconsistent use.
-Ignore problems that are only artefacts of text extraction, such as broken line endings, page numbers, headers and footers.
+${houseStyle ? `${houseStyle}\n` : `Keep the document's own variety of English (for example British or South African spelling): never "correct" it to another variety, but do report inconsistent use.\n`}Ignore problems that are only artefacts of text extraction, such as broken line endings, page numbers, headers and footers.
 
 For each issue:
 - "quote": the exact words containing the error, copied verbatim from the text (3 to 15 words, enough to find it)
@@ -89,7 +88,7 @@ const clean = (value, max) => String(value ?? '').replace(/\s+/g, ' ').trim().sl
  * { id, type, error_text, correction, explanation, chapter, section, location, position }
  * (error_text/correction/explanation/location match the marking's language_errors shape).
  */
-const generateEditingCheck = async ({ text, provider = null, complete = null }) => {
+const generateEditingCheck = async ({ text, provider = null, complete = null, houseStyle = null }) => {
   const source = String(text || '');
   if (!source.trim()) return { issues: [], summary: summarize([]), parts_checked: 0, parts_failed: 0 };
 
@@ -108,7 +107,7 @@ const generateEditingCheck = async ({ text, provider = null, complete = null }) 
   let failed = 0;
   const perPart = await runWithConcurrency(parts, CONCURRENCY, async (part, index) => {
     try {
-      const response = await callModel(buildPrompt(part, index, parts.length));
+      const response = await callModel(buildPrompt(part, index, parts.length, houseStyle));
       const content = String(response?.content ?? response ?? '').trim();
       if (!content) throw new Error('empty reply');
       const parsed = parseAiJsonResponse(content).parsed;

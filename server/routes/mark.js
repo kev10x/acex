@@ -46,7 +46,8 @@ const resolveStudentName = (studentName, assignment) => {
 // Treatise, thesis or dissertation: add detailed review comments (section and, for PDFs, page).
 const prepareReviewComments = async ({ markingResult, assignment, assignmentText, docType, rubric, provider, user = null }) => {
   if (user && !(await addonService.addonAllowed(user, 'thesis_comments'))) return;
-  await attachReviewComments({ markingResult, text: assignmentText, documentType: docType, rubric, provider });
+  const houseStyle = user ? await addonService.houseStyleFor(user.organisation_id) : null;
+  await attachReviewComments({ markingResult, text: assignmentText, documentType: docType, rubric, provider, houseStyle });
   const comments = markingResult?.review_comments;
   if (!comments?.length || !assignment?.file_path || !isPdfDocument(getAssignmentDisplayName(assignment))) return;
   try {

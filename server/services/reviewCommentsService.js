@@ -112,7 +112,7 @@ const splitIntoParts = (text) => {
   return parts;
 };
 
-const buildPrompt = ({ part, index, total, documentLabel, criteria, sectionHint }) => `You are an external examiner writing margin comments on part ${index + 1} of ${total} of a ${documentLabel}, the way comments look in Microsoft Word.
+const buildPrompt = ({ part, index, total, documentLabel, criteria, sectionHint, houseStyle = null }) => `You are an external examiner writing margin comments on part ${index + 1} of ${total} of a ${documentLabel}, the way comments look in Microsoft Word.
 ${sectionHint ? `This part starts in: ${sectionHint}\n` : ''}
 Write short, specific comments on what the candidate should change in THIS part only:
 - Each comment is one short bullet (at most 30 words), saying what is wrong and what to change (e.g. "Define 'resilience' before using it as a construct.", "Cite a source for this claim.", "Move this to the methodology chapter.").
@@ -120,7 +120,7 @@ Write short, specific comments on what the candidate should change in THIS part 
 - Cover argument and coherence, structure, use of literature, methodology, analysis, evidence for claims, referencing and citation style, academic language, and formatting (headings, tables, figures, numbering).
 - Only comment where a change is needed. Do not praise or summarise. Do not repeat the same point; if a problem recurs, comment on its first occurrence and say it recurs.
 - Give between 4 and 15 comments, depending on how many real problems there are.
-${criteria.length ? `- Where it fits, name the rubric criterion the comment relates to, using one of: ${criteria.map((name) => `"${name}"`).join(', ')}.\n` : ''}
+${houseStyle ? `- The institution's house style: ${houseStyle.replace(/\n/g, ' ')}\n` : ''}${criteria.length ? `- Where it fits, name the rubric criterion the comment relates to, using one of: ${criteria.map((name) => `"${name}"`).join(', ')}.\n` : ''}
 Return ONLY this JSON:
 {"comments":[{"quote":"exact words from the text","comment":"short bullet","category":"${CATEGORIES.join('|')}","severity":"major|minor","criterion":"rubric criterion name or empty"}]}
 
@@ -146,7 +146,7 @@ const cleanText = (value, max) => String(value || '').replace(/\s+/g, ' ').trim(
  * Review a long research document. Returns { comments, parts_reviewed, parts_failed }, where each
  * comment is { id, section, quote, comment, category, severity, criterion, position }.
  */
-const generateReviewComments = async ({ text, documentType, rubric, provider = null, complete = null }) => {
+const generateReviewComments = async ({ text, documentType, rubric, provider = null, complete = null, houseStyle = null }) => {
   const source = String(text || '');
   if (!source.trim()) return { comments: [], parts_reviewed: 0, parts_failed: 0 };
 
@@ -174,7 +174,8 @@ const generateReviewComments = async ({ text, documentType, rubric, provider = n
         total: parts.length,
         documentLabel,
         criteria,
-        sectionHint: sectionAt(headings, part.offset)
+        sectionHint: sectionAt(headings, part.offset),
+        houseStyle
       }));
       const parsed = parseAiJsonResponse(response?.content ?? response).parsed;
       return (Array.isArray(parsed?.comments) ? parsed.comments : []).map((item) => ({ item, part }));
@@ -218,11 +219,11 @@ const generateReviewComments = async ({ text, documentType, rubric, provider = n
 };
 
 /** Add review comments to a marking result for research documents; never fails the marking. */
-const attachReviewComments = async ({ markingResult, text, documentType, rubric, provider = null }) => {
+const attachReviewComments = async ({ markingResult, text, documentType, rubric, provider = null, houseStyle = null }) => {
   const type = documentType || markingResult?.document_type;
   if (!markingResult || !isResearchDocument(type)) return markingResult;
   try {
-    const review = await generateReviewComments({ text, documentType: type, rubric, provider });
+    const review = await generateReviewComments({ text, documentType: type, rubric, provider, houseStyle });
     markingResult.review_comments = review.comments;
     if (review.parts_failed) markingResult.review_comments_note = `${review.parts_failed} of ${review.parts_reviewed + review.parts_failed} parts could not be reviewed in detail.`;
   } catch (error) {

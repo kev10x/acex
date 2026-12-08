@@ -295,11 +295,13 @@ const insertMarkingResult = async ({ isMySQL, assignmentId, series, scoresJson, 
 
 // Editing check (language only, no rubric marks): issues by chapter, and which issues from the
 // previous revision are still in this one. Returns what to store on the revision.
-async function runEditingCheck({ series, seriesId, revisionNumber, assignmentId, extractedText, filePath, originalName, userId, isMySQL }) {
+async function runEditingCheck({ series, seriesId, revisionNumber, assignmentId, extractedText, filePath, originalName, userId, user, isMySQL }) {
   if (!String(extractedText || '').trim()) {
     throw new Error('No text could be read from this document, so it cannot be checked.');
   }
-  const check = await generateEditingCheck({ text: extractedText });
+  // The organisation's house style (spelling variety, referencing style), when management set one.
+  const houseStyle = await addonService.houseStyleFor(user?.organisation_id);
+  const check = await generateEditingCheck({ text: extractedText, houseStyle });
   if (check.parts_checked === 0) throw new Error('The editing check could not be completed. Please retry.');
 
   // Page numbers for PDFs.
@@ -385,7 +387,10 @@ async function runFullMarking({ series, seriesId, revisionNumber, assignmentId, 
 
   // Treatise, thesis or dissertation: detailed comments tied to locations (checked on the next revision).
   if (await allowed('thesis_comments')) {
-    await attachReviewComments({ markingResult, text: extractedText, documentType: markingResult.document_type, rubric: rubricObj });
+    await attachReviewComments({
+      markingResult, text: extractedText, documentType: markingResult.document_type, rubric: rubricObj,
+      houseStyle: await addonService.houseStyleFor(user?.organisation_id)
+    });
   }
 
   const totalPoints = parseFloat(series.total_points) || 1;

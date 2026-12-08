@@ -2766,6 +2766,41 @@ export interface AddonHealthResult {
   action?: boolean;
 }
 
+export interface AddonSetupQuestion {
+  id: string;
+  label: string;
+  options: { value: string; label: string }[];
+  default: string;
+}
+
+export type MonitoringLevel = 'none' | 'quiz' | 'test' | 'exam';
+
+export interface AddonSetupCourse {
+  id: number;
+  name: string;
+  code: string | null;
+  assessments: string[];
+  level: MonitoringLevel;
+  reason: string;
+}
+
+export interface AddonSetupSuggestion {
+  addon_ids: string[];
+  questions: AddonSetupQuestion[];
+  answers: Record<string, string>;
+  reasons: Record<string, string>;
+  courses?: AddonSetupCourse[];
+  courses_with_rules?: number;
+  ai: boolean;
+  ai_error: string | null;
+  level_labels: Record<MonitoringLevel, string>;
+}
+
+export interface AddonSetupInput {
+  answers: Record<string, string>;
+  courses?: { id: number; level: MonitoringLevel }[];
+}
+
 export interface MarketplaceAddon {
   id: string;
   name: string;
@@ -2774,6 +2809,10 @@ export interface MarketplaceAddon {
   requires: string[];
   required_by: string[];
   setup_note: string | null;
+  ai_use: string | null;
+  setup_questions: AddonSetupQuestion[];
+  course_plan: boolean;
+  config: { answers: Record<string, string>; summary: string | null; applied_at: string | null } | null;
   status: AddonStatus;
   installed_at: string | null;
   health: { ok: boolean; results: AddonHealthResult[] } | null;
@@ -2790,8 +2829,13 @@ export interface MarketplaceView {
 export const marketplaceAPI = {
   get: (organisationId?: number | null) =>
     api.get<MarketplaceView>('/marketplace', { params: organisationId ? { organisation_id: organisationId } : undefined }),
-  install: (addonId: string, organisationId?: number | null) =>
-    api.post<MarketplaceView & { installing: string[] }>(`/marketplace/${addonId}/install`, { organisation_id: organisationId ?? undefined }),
+  install: (addonId: string, organisationId?: number | null, setup?: AddonSetupInput) =>
+    api.post<MarketplaceView & { installing: string[] }>(`/marketplace/${addonId}/install`, { organisation_id: organisationId ?? undefined, setup }),
+  // Suggested setup answers; ai: true asks the AI, from management's description of the organisation.
+  suggest: (addonId: string, organisationId: number | null, body: { mode: 'add' | 'configure'; description?: string; ai?: boolean; current?: Record<string, string> }) =>
+    api.post<AddonSetupSuggestion>(`/marketplace/${addonId}/suggest`, { organisation_id: organisationId ?? undefined, ...body }),
+  configure: (addonId: string, organisationId: number | null, setup: AddonSetupInput) =>
+    api.post<MarketplaceView & { summary: string | null }>(`/marketplace/${addonId}/configure`, { organisation_id: organisationId ?? undefined, setup }),
   remove: (addonId: string, organisationId?: number | null) =>
     api.post<MarketplaceView & { removed: string[] }>(`/marketplace/${addonId}/remove`, { organisation_id: organisationId ?? undefined }),
   check: (organisationId?: number | null) =>

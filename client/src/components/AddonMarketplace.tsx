@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, GripVertical, Loader2, Plus, Puzzle, RefreshCw, Trash2, Wrench, XCircle } from 'lucide-react';
-import { marketplaceAPI, type MarketplaceAddon, type MarketplaceView } from '../services/api';
+import { AlertTriangle, CheckCircle2, Cpu, GripVertical, Loader2, Plus, Puzzle, RefreshCw, Settings2, Trash2, Wrench, XCircle } from 'lucide-react';
+import { marketplaceAPI, type AddonSetupInput, type MarketplaceAddon, type MarketplaceView } from '../services/api';
+import AddonSetupForm from './AddonSetupForm';
 import { useAuth } from '../contexts/AuthContext';
 import { addonsToAdd, addonsToRemove, byCategory, isAdded } from '../utils/marketplace';
 
@@ -14,7 +15,7 @@ const STATUS: Record<string, { label: string; className: string }> = {
   failed: { label: 'Setup failed', className: 'bg-red-100 text-red-800' }
 };
 
-type Pending = { kind: 'add' | 'remove'; addon: MarketplaceAddon };
+type Pending = { kind: 'add' | 'remove' | 'configure'; addon: MarketplaceAddon };
 
 /**
  * Add-on marketplace: drag an add-on into "Your organisation" (or press Add) to switch it on;
@@ -61,13 +62,23 @@ export default function AddonMarketplace() {
   const added = addons.filter((a) => a.status !== 'available');
   const nameOf = (id: string) => addons.find((a) => a.id === id)?.name || id;
 
-  const confirm = async () => {
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const confirm = async (setup?: AddonSetupInput) => {
     if (!pending) return;
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
+      if (pending.kind === 'configure') {
+        const res = await marketplaceAPI.configure(pending.addon.id, organisationId, setup || { answers: {} });
+        setView(res.data);
+        setNotice(res.data.summary ? `${pending.addon.name}: ${res.data.summary}` : `${pending.addon.name} settings saved.`);
+        setPending(null);
+        return;
+      }
       const res = pending.kind === 'add'
-        ? await marketplaceAPI.install(pending.addon.id, organisationId)
+        ? await marketplaceAPI.install(pending.addon.id, organisationId, setup)
         : await marketplaceAPI.remove(pending.addon.id, organisationId);
       setView(res.data);
       setPending(null);
@@ -148,6 +159,7 @@ export default function AddonMarketplace() {
         )}
       </header>
 
+      {notice && <p role="status" className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800 ring-1 ring-inset ring-emerald-200">{notice}</p>}
       {error && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800 ring-1 ring-inset ring-red-200">{error}</p>}
 
       {view.addons === null ? (
@@ -174,6 +186,7 @@ export default function AddonMarketplace() {
                           <p className="text-sm font-semibold text-gray-900">{addon.name}</p>
                           <p className="mt-0.5 text-xs text-gray-600">{addon.description}</p>
                           {addon.requires.length > 0 && <p className="mt-1 text-[11px] text-gray-500">Needs: {addon.requires.map(nameOf).join(', ')}</p>}
+                          {addon.ai_use && <p className="mt-1 flex items-center gap-1 text-[11px] text-gray-500"><Cpu className="h-3 w-3" /> {addon.ai_use}</p>}
                         </div>
                         <button
                           type="button"
@@ -240,6 +253,7 @@ export default function AddonMarketplace() {
                             {status.label}
                           </span>
                         </p>
+                        {addon.config?.summary && addon.status !== 'installing' && <p className="mt-1 text-xs text-gray-600">{addon.config.summary}</p>}
                         {problems.map((p) => <p key={p.id} className="mt-1 text-xs text-amber-800">{p.message}</p>)}
                         {fixes.map((p) => <p key={p.id} className="mt-1 flex items-start gap-1 text-xs text-emerald-700"><Wrench className="mt-0.5 h-3 w-3 flex-shrink-0" /> {p.message}</p>)}
                         {addon.checked_at && addon.status !== 'installing' && (
@@ -249,14 +263,26 @@ export default function AddonMarketplace() {
                       {addon.status === 'failed' ? (
                         <button type="button" onClick={() => setPending({ kind: 'add', addon })} className="rounded-md border border-gray-300 px-2 py-1 text-xs text-gray-700 hover:bg-gray-50">Try again</button>
                       ) : addon.status !== 'installing' && (
-                        <button
-                          type="button"
-                          onClick={() => setPending({ kind: 'remove', addon })}
-                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-red-700 hover:bg-red-50"
-                          aria-label={`Remove ${addon.name}`}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" /> Remove
-                        </button>
+                        <div className="flex flex-shrink-0 flex-col items-end gap-1 sm:flex-row sm:items-center">
+                          {addon.setup_questions.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setPending({ kind: 'configure', addon })}
+                              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-gray-700 hover:bg-gray-100"
+                              aria-label={`Settings for ${addon.name}`}
+                            >
+                              <Settings2 className="h-3.5 w-3.5" /> Settings
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setPending({ kind: 'remove', addon })}
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-red-700 hover:bg-red-50"
+                            aria-label={`Remove ${addon.name}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" /> Remove
+                          </button>
+                        </div>
                       )}
                     </div>
                   </li>
@@ -271,6 +297,7 @@ export default function AddonMarketplace() {
         <ConfirmDialog
           pending={pending}
           addons={view.addons}
+          organisationId={organisationId}
           busy={busy}
           onCancel={() => setPending(null)}
           onConfirm={confirm}
@@ -280,24 +307,32 @@ export default function AddonMarketplace() {
   );
 }
 
-function ConfirmDialog({ pending, addons, busy, onCancel, onConfirm }: {
+function ConfirmDialog({ pending, addons, organisationId, busy, onCancel, onConfirm }: {
   pending: Pending;
   addons: MarketplaceAddon[];
+  organisationId: number | null;
   busy: boolean;
   onCancel: () => void;
-  onConfirm: () => void;
+  onConfirm: (setup?: AddonSetupInput) => void;
 }) {
-  const adding = pending.kind === 'add';
-  const affected = adding ? addonsToAdd(addons, pending.addon.id) : addonsToRemove(addons, pending.addon.id);
-  const others = affected.filter((a) => a.id !== pending.addon.id);
+  const [setup, setSetup] = useState<AddonSetupInput | null>(null);
+  const { kind, addon } = pending;
+  const adding = kind === 'add';
+  const configuring = kind === 'configure';
+  const affected = adding ? addonsToAdd(addons, addon.id) : configuring ? [addon] : addonsToRemove(addons, addon.id);
+  const others = affected.filter((a) => a.id !== addon.id);
   const notes = adding ? affected.map((a) => a.setup_note).filter(Boolean) : [];
+  const hasQuestions = !adding && !configuring ? false : affected.some((a) => a.setup_questions.length > 0);
+  const waiting = hasQuestions && !setup;
+  const title = adding ? `Add ${addon.name}?` : configuring ? `${addon.name} settings` : `Remove ${addon.name}?`;
+  const confirmLabel = configuring
+    ? 'Save and apply'
+    : adding ? (others.length ? `Add ${affected.length} add-ons` : 'Add') : (others.length ? `Remove ${affected.length} add-ons` : 'Remove');
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/50 p-4" role="dialog" aria-modal="true" aria-labelledby="addon-dialog-title">
-      <div className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl">
-        <h3 id="addon-dialog-title" className="text-base font-semibold text-gray-900">
-          {adding ? `Add ${pending.addon.name}?` : `Remove ${pending.addon.name}?`}
-        </h3>
-        <p className="mt-2 text-sm text-gray-600">{pending.addon.description}</p>
+      <div className={`max-h-[90vh] w-full overflow-y-auto rounded-xl bg-white p-5 shadow-xl ${hasQuestions ? 'max-w-lg' : 'max-w-md'}`}>
+        <h3 id="addon-dialog-title" className="text-base font-semibold text-gray-900">{title}</h3>
+        <p className="mt-2 text-sm text-gray-600">{addon.description}</p>
         {others.length > 0 && (
           <p className="mt-3 rounded-lg bg-gray-50 px-3 py-2 text-sm text-gray-700">
             {adding ? 'It needs, so this also adds: ' : 'These depend on it and will also be removed: '}
@@ -309,7 +344,16 @@ function ConfirmDialog({ pending, addons, busy, onCancel, onConfirm }: {
             <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" /> {note}
           </p>
         ))}
-        {!adding && (
+        {hasQuestions && (
+          <AddonSetupForm
+            addonId={addon.id}
+            organisationId={organisationId}
+            mode={configuring ? 'configure' : 'add'}
+            current={configuring ? addon.config?.answers : undefined}
+            onChange={setSetup}
+          />
+        )}
+        {kind === 'remove' && (
           <p className="mt-3 text-sm text-gray-600">
             Its features are switched off for everyone in your organisation. Work already done (results, revisions, reports) is kept, and you can add it again at any time.
           </p>
@@ -318,12 +362,12 @@ function ConfirmDialog({ pending, addons, busy, onCancel, onConfirm }: {
           <button type="button" onClick={onCancel} disabled={busy} className="rounded-md px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-100">Cancel</button>
           <button
             type="button"
-            onClick={onConfirm}
-            disabled={busy}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50 ${adding ? 'bg-primary-600 hover:bg-primary-700' : 'bg-red-600 hover:bg-red-700'}`}
+            onClick={() => onConfirm(setup || undefined)}
+            disabled={busy || waiting}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50 ${kind === 'remove' ? 'bg-red-600 hover:bg-red-700' : 'bg-primary-600 hover:bg-primary-700'}`}
           >
             {busy && <Loader2 className="h-4 w-4 animate-spin" />}
-            {adding ? (others.length ? `Add ${affected.length} add-ons` : 'Add') : (others.length ? `Remove ${affected.length} add-ons` : 'Remove')}
+            {confirmLabel}
           </button>
         </div>
       </div>

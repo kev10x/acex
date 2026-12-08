@@ -7,6 +7,7 @@ const express = require('express');
 const { query } = require('../database/connection');
 const { requireAuth, requireRoles } = require('../middleware/auth');
 const addons = require('../services/addonService');
+const addonSetup = require('../services/addonSetupService');
 const { recordAuditEvent, getRequestMetadata } = require('../services/auditEventService');
 
 const router = express.Router();
@@ -71,13 +72,58 @@ router.post('/:addonId/install', requireAuth, requireRoles(['management']), asyn
     const target = await resolveOrganisation(req, req.body?.organisation_id);
     if (target.status) return res.status(target.status).json({ error: target.error });
     if (target.id == null) return res.status(400).json({ error: 'Choose an organisation first.' });
-    const installing = await addons.installAddon({ organisationId: target.id, addonId: req.params.addonId, userId: req.user.id });
+    const installing = await addons.installAddon({
+      organisationId: target.id, addonId: req.params.addonId, userId: req.user.id, setup: req.body?.setup || null
+    });
     await audit(req, 'addon_added', target.id, { addon: req.params.addonId, installing });
     res.status(202).json({ success: true, installing, ...(await view(req, target.id)) });
   } catch (error) {
     if (error.status === 404) return res.status(404).json({ error: error.message });
     console.error('Add-on install error:', error);
     res.status(500).json({ error: 'Failed to add the add-on' });
+  }
+});
+
+// Suggested setup answers for adding an add-on (with what it needs) or changing its settings.
+// With ai: true the AI suggests them from management's description of the organisation.
+router.post('/:addonId/suggest', requireAuth, requireRoles(['management']), async (req, res) => {
+  try {
+    const target = await resolveOrganisation(req, req.body?.organisation_id);
+    if (target.status) return res.status(target.status).json({ error: target.error });
+    if (target.id == null) return res.status(400).json({ error: 'Choose an organisation first.' });
+    if (!addons.ADDONS.some((a) => a.id === req.params.addonId)) return res.status(404).json({ error: 'Unknown add-on' });
+    await addons.recordLegacyOrganisation(target.id);
+    const addonIds = req.body?.mode === 'configure'
+      ? [req.params.addonId]
+      : await addons.pendingAddonIds(target.id, req.params.addonId);
+    const suggestion = await addonSetup.suggestSetup({
+      organisationId: target.id,
+      addonIds: addonIds.filter(addonSetup.hasSetup),
+      description: typeof req.body?.description === 'string' ? req.body.description : '',
+      current: req.body?.current && typeof req.body.current === 'object' ? req.body.current : {},
+      useAi: req.body?.ai === true
+    });
+    if (req.body?.ai === true) await audit(req, 'addon_setup_suggested', target.id, { addon: req.params.addonId, ai: suggestion.ai });
+    res.json({ success: true, addon_ids: addonIds, level_labels: addonSetup.LEVEL_LABELS, ...suggestion });
+  } catch (error) {
+    console.error('Add-on setup suggestion error:', error);
+    res.status(500).json({ error: 'Failed to prepare the setup' });
+  }
+});
+
+// Change an added add-on's settings and apply them now.
+router.post('/:addonId/configure', requireAuth, requireRoles(['management']), async (req, res) => {
+  try {
+    const target = await resolveOrganisation(req, req.body?.organisation_id);
+    if (target.status) return res.status(target.status).json({ error: target.error });
+    if (target.id == null) return res.status(400).json({ error: 'Choose an organisation first.' });
+    const summary = await addons.configureAddon({ organisationId: target.id, addonId: req.params.addonId, setup: req.body?.setup || {} });
+    await audit(req, 'addon_configured', target.id, { addon: req.params.addonId, answers: req.body?.setup?.answers || null });
+    res.json({ success: true, summary, ...(await view(req, target.id)) });
+  } catch (error) {
+    if (error.status === 404 || error.status === 409) return res.status(error.status).json({ error: error.message });
+    console.error('Add-on configure error:', error);
+    res.status(500).json({ error: 'Failed to save the settings' });
   }
 });
 
