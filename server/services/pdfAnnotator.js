@@ -51,7 +51,7 @@ async function locatePhrases(pdfPath, anchorPhrases, maxMatchesPerPhrase = 1) {
   if (!phrases.length) return [];
   const pdfjsLib = await getPdfJs();
   const pdfData = new Uint8Array(fs.readFileSync(pdfPath));
-  const pdf = await pdfjsLib.getDocument({ data: pdfData, useSystemFonts: true, isEvalSupported: false }).promise;
+  const pdf = await pdfjsLib.getDocument({ data: pdfData, useSystemFonts: true, isEvalSupported: false, verbosity: 0 /* no font warnings in the logs */ }).promise;
   const results = [];
   try {
     for (let pageIndex = 1; pageIndex <= pdf.numPages; pageIndex++) {
