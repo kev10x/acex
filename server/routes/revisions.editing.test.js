@@ -30,7 +30,7 @@ function setup({ aiReply, extract = async () => V2 }) {
     if (q.startsWith('SELECT rs.id FROM revision_series rs')) return params[0] === 3 && params[1] === 7 ? [{ id: 3 }] : [];
     if (q.startsWith('SELECT id FROM revision_series')) return params[0] === 3 ? [{ id: 3 }] : [];
     if (q.startsWith('SELECT rs.*, r.criteria, r.total_points')) return [{ id: 3, rubric_id: 8, student_name: 'Pat', total_points: 100 }];
-    if (q.startsWith('SELECT COUNT(*) AS cnt FROM revision_submissions')) return [{ cnt: 1 }];
+    if (q.startsWith('SELECT MAX(revision_number) AS max_number FROM revision_submissions')) return [{ max_number: 1 }];
     if (q.startsWith('INSERT INTO assignments')) return { insertId: 71, rows: [{ id: 71 }] };
     if (q.startsWith('UPDATE assignments')) return {};
     if (q.startsWith('SELECT * FROM rubrics')) return [{ id: 8, name: 'Rubric', criteria: '[]' }];
@@ -83,7 +83,7 @@ test('the upload returns at once; the editing check then completes in the backgr
   const res = await request(app).post('/revisions/3/upload').field('check_type', 'editing').attach('file', Buffer.from(V2), 'thesis-v2.txt');
   assert.equal(res.status, 202, JSON.stringify(res.body));
   assert.deepEqual([res.body.status, res.body.check_type, res.body.revision_number], ['processing', 'editing', 2]);
-  assert.deepEqual(db.revisions[0].slice(1), [2, 71, null, null, null, 'editing', 'processing'], 'saved as processing first');
+  assert.deepEqual(db.revisions[0].slice(1), [2, 71, null, null, null, 'editing', 'processing', null], 'saved as processing first, in the whole document');
 
   await router.waitForRevisionJobs();
   const [marking] = db.marking;

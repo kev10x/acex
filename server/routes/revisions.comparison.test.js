@@ -104,13 +104,16 @@ test('re-running the comparison for a revision stores the new result', async (t)
   const updates = [];
   const revisionRows = {
     1: { id: 41, revision_number: 1, check_type: 'full', extracted_text: PREV, scores: '[]', review_comments: JSON.stringify([{ id: 1, comment: 'Cite a source.', quote: 'within two years' }]) },
-    2: { id: 42, revision_number: 2, check_type: 'full', extracted_text: CURR, scores: '[]', review_comments: null }
+    2: { id: 42, revision_number: 2, check_type: 'full', extracted_text: CURR, scores: '[]', review_comments: null },
+    // The first draft of a chapter: nothing earlier in that chapter to compare with.
+    3: { id: 43, revision_number: 3, check_type: 'full', track_id: 5, extracted_text: CURR, scores: '[]', review_comments: null }
   };
   const query = async (sql, params) => {
     if (sql.includes('FROM revision_series rs JOIN rubrics r')) return params[0] === 3 && params[1] === 7 ? [{ id: 3, criteria: '[]' }] : [];
     if (sql.includes('FROM revision_submissions rv')) {
       if (sql.includes('rv.revision_number < ?')) {
-        const earlier = Object.values(revisionRows).filter((r) => r.revision_number < params[1]).sort((a, b) => b.revision_number - a.revision_number);
+        const inTrack = (r) => (sql.includes('rv.track_id IS NULL') ? r.track_id == null : r.track_id === params[2]);
+        const earlier = Object.values(revisionRows).filter((r) => r.revision_number < params[1] && inTrack(r)).sort((a, b) => b.revision_number - a.revision_number);
         return earlier.slice(0, 1);
       }
       return revisionRows[params[1]] ? [revisionRows[params[1]]] : [];
@@ -147,7 +150,8 @@ test('re-running the comparison for a revision stores the new result', async (t)
   assert.equal(updates[0][1], 42);
   assert.equal(JSON.parse(updates[0][0]).narrative_summary, 'Citation added.');
 
-  assert.equal((await request(app).post('/revisions/3/revisions/1/compare')).status, 400);
+  assert.equal((await request(app).post('/revisions/3/revisions/1/compare')).status, 404, 'the first draft has nothing earlier');
+  assert.equal((await request(app).post('/revisions/3/revisions/3/compare')).status, 404, 'only drafts in the same chapter are compared');
   assert.equal((await request(app).post('/revisions/3/revisions/5/compare')).status, 404);
   assert.equal((await request(app).post('/revisions/9/revisions/2/compare')).status, 404);
 });

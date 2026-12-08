@@ -52,6 +52,11 @@ const parseJson = (value, fallback) => {
   try { return JSON.parse(value); } catch (e) { return fallback; }
 };
 
+// Revisions in the same chapter (track) as another: track_id NULL is the whole document.
+const sameTrack = (alias, trackId) => (trackId == null
+  ? { sql: `${alias}.track_id IS NULL`, params: [] }
+  : { sql: `${alias}.track_id = ?`, params: [Number(trackId)] });
+
 // The previous revision's feedback, as numbered comments to check against the changes: its
 // detailed review comments (treatise, thesis, dissertation), else its per-criterion feedback.
 const previousFeedbackItems = (reviewComments, scores) => {
@@ -295,7 +300,7 @@ const insertMarkingResult = async ({ isMySQL, assignmentId, series, scoresJson, 
 
 // Editing check (language only, no rubric marks): issues by chapter, and which issues from the
 // previous revision are still in this one. Returns what to store on the revision.
-async function runEditingCheck({ series, seriesId, revisionNumber, assignmentId, extractedText, filePath, originalName, userId, user, isMySQL }) {
+async function runEditingCheck({ series, seriesId, revisionNumber, trackId = null, assignmentId, extractedText, filePath, originalName, userId, user, isMySQL }) {
   if (!String(extractedText || '').trim()) {
     throw new Error('No text could be read from this document, so it cannot be checked.');
   }
@@ -329,12 +334,13 @@ async function runEditingCheck({ series, seriesId, revisionNumber, assignmentId,
   // Compare with the latest earlier revision (an editing check or a full marking, which also lists language errors).
   let comparison = null;
   if (revisionNumber > 1) {
+    const track = sameTrack('rv', trackId);
     const previous = firstRow(await query(
       `SELECT rv.revision_number, mr.language_errors
        FROM revision_submissions rv LEFT JOIN marking_results mr ON mr.id = rv.marking_result_id
-       WHERE rv.series_id = ? AND rv.revision_number < ? AND rv.marking_result_id IS NOT NULL
+       WHERE rv.series_id = ? AND rv.revision_number < ? AND rv.marking_result_id IS NOT NULL AND ${track.sql}
        ORDER BY rv.revision_number DESC LIMIT 1`,
-      [seriesId, revisionNumber]
+      [seriesId, revisionNumber, ...track.params]
     ));
     if (previous) {
       comparison = compareEditing({
@@ -380,7 +386,7 @@ const improvementPlanView = (plan, markingResultId) => {
   return plan || null;
 };
 
-async function runFullMarking({ series, seriesId, revisionNumber, assignmentId, extractedText, rubricObj, userId, user, isMySQL }) {
+async function runFullMarking({ series, seriesId, revisionNumber, trackId = null, assignmentId, extractedText, rubricObj, userId, user, isMySQL }) {
   const markingResult = await generateMarking(extractedText, rubricObj, null, null, null, 'strict', assignmentId);
   // Add-ons of the uploader's organisation (no user recorded: as before the marketplace).
   const allowed = (addonId) => (user ? addonService.addonAllowed(user, addonId) : Promise.resolve(true));
@@ -411,15 +417,16 @@ async function runFullMarking({ series, seriesId, revisionNumber, assignmentId, 
   let comparison = null;
   if (revisionNumber > 1) {
     try {
+      const track = sameTrack('rs', trackId);
       const prevRevision = firstRow(await query(
         `SELECT rs.*, a.extracted_text, mr.scores AS prev_scores, mr.review_comments AS prev_review_comments
          FROM revision_submissions rs
          JOIN assignments a ON a.id = rs.assignment_id
          LEFT JOIN marking_results mr ON mr.id = rs.marking_result_id
          WHERE rs.series_id = ? AND rs.revision_number < ? AND rs.marking_result_id IS NOT NULL
-           AND COALESCE(rs.check_type, 'full') = 'full'
+           AND COALESCE(rs.check_type, 'full') = 'full' AND ${track.sql}
          ORDER BY rs.revision_number DESC LIMIT 1`,
-        [seriesId, revisionNumber]
+        [seriesId, revisionNumber, ...track.params]
       ));
       if (prevRevision) {
         const prevScores = parseJson(prevRevision.prev_scores, []) || [];
@@ -464,6 +471,7 @@ async function processRevision({ revisionId, seriesId, revisionNumber, assignmen
       [seriesId]
     ));
     if (!series) throw new Error('The revision series no longer exists.');
+    const trackId = firstRow(await query('SELECT track_id FROM revision_submissions WHERE id = ?', [revisionId]))?.track_id ?? null;
 
     let extractedText = '';
     try {
@@ -474,7 +482,7 @@ async function processRevision({ revisionId, seriesId, revisionNumber, assignmen
       await query('UPDATE assignments SET status = ? WHERE id = ?', ['completed', assignmentId]);
     }
 
-    const context = { series, seriesId, revisionNumber, assignmentId, extractedText, filePath, originalName, userId, user, isMySQL };
+    const context = { series, seriesId, revisionNumber, trackId, assignmentId, extractedText, filePath, originalName, userId, user, isMySQL };
     let outcome;
     if (checkType === 'editing') {
       outcome = await runEditingCheck(context);
@@ -519,8 +527,19 @@ router.post('/:id/upload', requireAuth, requireRoles(['management', 'lecturer'])
     }
     if (!file) return res.status(400).json({ error: 'No file uploaded' });
 
-    const countResult = firstRow(await query('SELECT COUNT(*) AS cnt FROM revision_submissions WHERE series_id = ?', [seriesId]));
-    const revisionNumber = (parseInt(countResult?.cnt || countResult?.count || 0)) + 1;
+    // Numbers stay unique in the series after a revision is deleted (MAX, not COUNT).
+    const maxResult = firstRow(await query('SELECT MAX(revision_number) AS max_number FROM revision_submissions WHERE series_id = ?', [seriesId]));
+    const revisionNumber = (parseInt(maxResult?.max_number || 0, 10) || 0) + 1;
+    // The chapter this draft belongs to (none: the whole document).
+    let trackId = null;
+    if (req.body?.track_id != null && req.body.track_id !== '') {
+      const track = firstRow(await query('SELECT id FROM revision_tracks WHERE id = ? AND series_id = ?', [parseInt(req.body.track_id, 10), seriesId]));
+      if (!track) {
+        fs.unlink(file.path, () => {});
+        return res.status(404).json({ error: 'Chapter not found' });
+      }
+      trackId = Number(track.id);
+    }
     const checkType = req.body?.check_type === 'editing' ? 'editing' : 'full';
     if (checkType === 'editing' && !(await addonService.addonAllowed(req.user, 'editing_check'))) {
       fs.unlink(file.path, () => {});
@@ -542,13 +561,13 @@ router.post('/:id/upload', requireAuth, requireRoles(['management', 'lecturer'])
     const rvResult = isMySQL
       ? await query(
         `INSERT INTO revision_submissions (series_id, revision_number, assignment_id, marking_result_id,
-          progress_score, comparison_json, check_type, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [seriesId, revisionNumber, assignmentId, null, null, null, checkType, 'processing']
+          progress_score, comparison_json, check_type, status, track_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [seriesId, revisionNumber, assignmentId, null, null, null, checkType, 'processing', trackId]
       )
       : await query(
         `INSERT INTO revision_submissions (series_id, revision_number, assignment_id, marking_result_id,
-          progress_score, comparison_json, check_type, status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-        [seriesId, revisionNumber, assignmentId, null, null, null, checkType, 'processing']
+          progress_score, comparison_json, check_type, status, track_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+        [seriesId, revisionNumber, assignmentId, null, null, null, checkType, 'processing', trackId]
       );
     const revisionId = getInsertId(rvResult);
 
@@ -562,6 +581,7 @@ router.post('/:id/upload', requireAuth, requireRoles(['management', 'lecturer'])
       status: 'processing',
       check_type: checkType,
       revision_number: revisionNumber,
+      track_id: trackId,
       revision_submission_id: revisionId
     });
   } catch (err) {
@@ -727,7 +747,7 @@ router.get('/:id', requireAuth, async (req, res) => {
 
     const revisions = rowsOf(await query(
       `SELECT rv.id, rv.revision_number, rv.progress_score, rv.comparison_json, rv.uploaded_at, rv.check_type, rv.marking_result_id,
-              rv.status, rv.error_message,
+              rv.status, rv.error_message, rv.track_id,
               mr.scores, mr.feedback AS overall_feedback, mr.total_score, mr.corrections, mr.review_comments,
               mr.language_errors, mr.improvement_plan,
               a.filename, a.file_path
@@ -738,6 +758,18 @@ router.get('/:id', requireAuth, async (req, res) => {
        ORDER BY rv.revision_number ASC`,
       [seriesId]
     ));
+
+    const tracks = rowsOf(await query(
+      'SELECT id, name, position FROM revision_tracks WHERE series_id = ? ORDER BY position ASC, id ASC',
+      [seriesId]
+    )).map((t) => ({ id: Number(t.id), name: t.name, position: Number(t.position || 0) }));
+    // Drafts are numbered within their chapter (1, 2, ...).
+    const draftCounts = new Map();
+    const draftNumber = (trackId) => {
+      const key = trackId == null ? 'whole' : Number(trackId);
+      draftCounts.set(key, (draftCounts.get(key) || 0) + 1);
+      return draftCounts.get(key);
+    };
 
     const parsedRevisions = revisions.map(r => {
       let scores = r.scores;
@@ -750,6 +782,8 @@ router.get('/:id', requireAuth, async (req, res) => {
       return {
         id: r.id,
         revision_number: r.revision_number,
+        track_id: r.track_id == null ? null : Number(r.track_id),
+        draft_number: draftNumber(r.track_id),
         check_type: r.check_type === 'editing' ? 'editing' : 'full',
         ...revisionStatus(r),
         progress_score: r.progress_score == null ? null : parseFloat(r.progress_score),
@@ -774,12 +808,14 @@ router.get('/:id', requireAuth, async (req, res) => {
         id: series.id,
         name: series.name,
         student_name: series.student_name,
+        student_linked: series.student_user_id != null,
         rubric_id: series.rubric_id,
         rubric_name: series.rubric_name,
         total_points: series.total_points,
         criteria,
         created_at: series.created_at
       },
+      tracks,
       revisions: parsedRevisions
     });
   } catch (err) {
@@ -801,20 +837,22 @@ router.post('/:id/revisions/:number/compare', requireAuth, requireRoles(['manage
       [seriesId, req.user.id]
     ));
     if (!series) return res.status(404).json({ error: 'Series not found' });
-    if (!Number.isFinite(number) || number < 2) return res.status(400).json({ error: 'Only revision 2 onwards can be compared with a previous revision' });
+    if (!Number.isFinite(number) || number < 1) return res.status(400).json({ error: 'Invalid revision' });
 
-    const columns = `rv.id, rv.revision_number, rv.check_type, a.extracted_text, mr.scores, mr.review_comments, mr.language_errors
+    const columns = `rv.id, rv.revision_number, rv.check_type, rv.track_id, a.extracted_text, mr.scores, mr.review_comments, mr.language_errors
        FROM revision_submissions rv
        JOIN assignments a ON a.id = rv.assignment_id
        LEFT JOIN marking_results mr ON mr.id = rv.marking_result_id`;
     const current = firstRow(await query(`SELECT ${columns} WHERE rv.series_id = ? AND rv.revision_number = ?`, [seriesId, number]));
     if (!current) return res.status(404).json({ error: 'Revision not found' });
     const editing = current.check_type === 'editing';
-    // An editing check is compared with the revision before it; a full marking with the previous full marking.
+    // An editing check is compared with the revision before it; a full marking with the previous full
+    // marking; both within the same chapter.
+    const track = sameTrack('rv', current.track_id);
     const previous = firstRow(await query(
-      `SELECT ${columns} WHERE rv.series_id = ? AND rv.revision_number < ?${editing ? '' : " AND COALESCE(rv.check_type, 'full') = 'full'"}
+      `SELECT ${columns} WHERE rv.series_id = ? AND rv.revision_number < ? AND ${track.sql}${editing ? '' : " AND COALESCE(rv.check_type, 'full') = 'full'"}
        ORDER BY rv.revision_number DESC LIMIT 1`,
-      [seriesId, number]
+      [seriesId, number, ...track.params]
     ));
     if (!previous) return res.status(404).json({ error: 'There is no earlier revision to compare with' });
 
@@ -898,8 +936,161 @@ router.post('/:id/chat', requireAuth, requireRoles(['management', 'lecturer']), 
   }
 });
 
-// DELETE /api/revisions/:id — delete a series and all its revisions
-router.delete('/:id', requireAuth, requireRoles(['management', 'lecturer']), async (req, res) => {
+// POST /api/revisions/:id/update — edit a series: name, student (and the link to the student's
+// account, matched by name), and the rubric used for future revisions.
+router.post('/:id/update', requireAuth, requireRoles(['management', 'lecturer']), async (req, res) => {
+  try {
+    const seriesId = parseInt(req.params.id, 10);
+    const series = firstRow(await query('SELECT * FROM revision_series WHERE id = ? AND user_id = ?', [seriesId, req.user.id]));
+    if (!series) return res.status(404).json({ error: 'Series not found' });
+
+    const name = req.body?.name === undefined ? series.name : String(req.body.name || '').trim().slice(0, 255);
+    const studentName = req.body?.student_name === undefined ? series.student_name : String(req.body.student_name || '').trim().slice(0, 255);
+    if (!name || !studentName) return res.status(400).json({ error: 'The series name and student name are required' });
+
+    let rubricId = Number(series.rubric_id);
+    if (req.body?.rubric_id !== undefined && Number(req.body.rubric_id) !== rubricId) {
+      const rubric = firstRow(await query('SELECT id FROM rubrics WHERE id = ? AND user_id = ?', [parseInt(req.body.rubric_id, 10), req.user.id]));
+      if (!rubric) return res.status(404).json({ error: 'Rubric not found' });
+      rubricId = Number(rubric.id);
+    }
+
+    // Link to the student's account: re-matched by (new) name, or removed.
+    let studentUserId = series.student_user_id ?? null;
+    if (req.body?.link_student === false) studentUserId = null;
+    else if (req.body?.link_student === true || studentName !== series.student_name) {
+      studentUserId = await findStudentUserId(studentName, req.user.organisation_id);
+    }
+
+    await query(
+      'UPDATE revision_series SET name = ?, student_name = ?, rubric_id = ?, student_user_id = ? WHERE id = ?',
+      [name, studentName, rubricId, studentUserId, seriesId]
+    );
+    res.json({
+      success: true,
+      series: { id: seriesId, name, student_name: studentName, rubric_id: rubricId, student_linked: studentUserId != null },
+      link_requested: req.body?.link_student === true,
+      link_found: studentUserId != null
+    });
+  } catch (error) {
+    console.error('Revision series update error:', error);
+    res.status(500).json({ error: 'Failed to update the series' });
+  }
+});
+
+// Delete one revision: its marking, its uploaded document and file. The next draft in the same
+// chapter loses its comparison (it was with this one) and can be compared again.
+async function deleteRevisionRow(row) {
+  await query('DELETE FROM revision_submissions WHERE id = ?', [row.id]);
+  if (row.marking_result_id) await query('DELETE FROM marking_results WHERE id = ?', [row.marking_result_id]).catch((e) => console.warn('Could not delete marking result:', e.message));
+  await query('DELETE FROM assignments WHERE id = ?', [row.assignment_id]).catch((e) => console.warn('Could not delete revision document:', e.message));
+  if (row.file_path) fs.unlink(row.file_path, () => {});
+}
+
+// POST /api/revisions/:id/revisions/:number/delete — delete one revision (e.g. a wrong upload).
+router.post('/:id/revisions/:number/delete', requireAuth, requireRoles(['management', 'lecturer']), async (req, res) => {
+  try {
+    const seriesId = parseInt(req.params.id, 10);
+    const number = parseInt(req.params.number, 10);
+    const series = firstRow(await query('SELECT id FROM revision_series WHERE id = ? AND user_id = ?', [seriesId, req.user.id]));
+    if (!series) return res.status(404).json({ error: 'Series not found' });
+    const row = firstRow(await query(
+      `SELECT rv.id, rv.revision_number, rv.track_id, rv.marking_result_id, rv.assignment_id, a.file_path
+       FROM revision_submissions rv JOIN assignments a ON a.id = rv.assignment_id
+       WHERE rv.series_id = ? AND rv.revision_number = ?`,
+      [seriesId, number]
+    ));
+    if (!row) return res.status(404).json({ error: 'Revision not found' });
+    if (activeRevisionJobs.has(row.id)) return res.status(409).json({ error: 'This revision is still being processed. Delete it when it has finished.' });
+
+    const track = sameTrack('rv', row.track_id);
+    const next = firstRow(await query(
+      `SELECT rv.id FROM revision_submissions rv WHERE rv.series_id = ? AND rv.revision_number > ? AND ${track.sql}
+       ORDER BY rv.revision_number ASC LIMIT 1`,
+      [seriesId, number, ...track.params]
+    ));
+    await deleteRevisionRow(row);
+    if (next) await query('UPDATE revision_submissions SET comparison_json = NULL WHERE id = ?', [next.id]);
+    res.json({ success: true, deleted: number, comparison_cleared: next ? Number(next.id) : null });
+  } catch (error) {
+    console.error('Revision delete error:', error);
+    res.status(500).json({ error: 'Failed to delete the revision' });
+  }
+});
+
+// Chapters: assess a document chapter by chapter, each chapter with its own drafts.
+const cleanTrackName = (value) => String(value || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+
+// POST /api/revisions/:id/tracks — add a chapter
+router.post('/:id/tracks', requireAuth, requireRoles(['management', 'lecturer']), async (req, res) => {
+  try {
+    const series = firstRow(await query('SELECT id FROM revision_series WHERE id = ? AND user_id = ?', [parseInt(req.params.id, 10), req.user.id]));
+    if (!series) return res.status(404).json({ error: 'Series not found' });
+    const name = cleanTrackName(req.body?.name);
+    if (!name) return res.status(400).json({ error: 'Give the chapter a name' });
+    const existing = rowsOf(await query('SELECT id, name, position FROM revision_tracks WHERE series_id = ?', [series.id]));
+    if (existing.some((t) => String(t.name).toLowerCase() === name.toLowerCase())) return res.status(409).json({ error: 'There is already a chapter with that name' });
+    if (existing.length >= 50) return res.status(400).json({ error: 'A series can have at most 50 chapters' });
+    const position = existing.reduce((max, t) => Math.max(max, Number(t.position || 0)), 0) + 1;
+    const isMySQL = process.env.DATABASE_URL?.startsWith('mysql:');
+    const result = await query(
+      `INSERT INTO revision_tracks (series_id, name, position) VALUES (?, ?, ?)${isMySQL ? '' : ' RETURNING id'}`,
+      [series.id, name, position]
+    );
+    res.status(201).json({ success: true, track: { id: Number(getInsertId(result)), name, position } });
+  } catch (error) {
+    console.error('Chapter create error:', error);
+    res.status(500).json({ error: 'Failed to add the chapter' });
+  }
+});
+
+// POST /api/revisions/:id/tracks/:trackId/update — rename a chapter
+router.post('/:id/tracks/:trackId/update', requireAuth, requireRoles(['management', 'lecturer']), async (req, res) => {
+  try {
+    const series = firstRow(await query('SELECT id FROM revision_series WHERE id = ? AND user_id = ?', [parseInt(req.params.id, 10), req.user.id]));
+    if (!series) return res.status(404).json({ error: 'Series not found' });
+    const trackId = parseInt(req.params.trackId, 10);
+    const track = firstRow(await query('SELECT id FROM revision_tracks WHERE id = ? AND series_id = ?', [trackId, series.id]));
+    if (!track) return res.status(404).json({ error: 'Chapter not found' });
+    const name = cleanTrackName(req.body?.name);
+    if (!name) return res.status(400).json({ error: 'Give the chapter a name' });
+    const clash = rowsOf(await query('SELECT id, name FROM revision_tracks WHERE series_id = ? AND id <> ?', [series.id, trackId]))
+      .some((t) => String(t.name).toLowerCase() === name.toLowerCase());
+    if (clash) return res.status(409).json({ error: 'There is already a chapter with that name' });
+    await query('UPDATE revision_tracks SET name = ? WHERE id = ?', [name, trackId]);
+    res.json({ success: true, track: { id: trackId, name } });
+  } catch (error) {
+    console.error('Chapter rename error:', error);
+    res.status(500).json({ error: 'Failed to rename the chapter' });
+  }
+});
+
+// POST /api/revisions/:id/tracks/:trackId/delete — delete a chapter and its drafts
+router.post('/:id/tracks/:trackId/delete', requireAuth, requireRoles(['management', 'lecturer']), async (req, res) => {
+  try {
+    const series = firstRow(await query('SELECT id FROM revision_series WHERE id = ? AND user_id = ?', [parseInt(req.params.id, 10), req.user.id]));
+    if (!series) return res.status(404).json({ error: 'Series not found' });
+    const trackId = parseInt(req.params.trackId, 10);
+    const track = firstRow(await query('SELECT id FROM revision_tracks WHERE id = ? AND series_id = ?', [trackId, series.id]));
+    if (!track) return res.status(404).json({ error: 'Chapter not found' });
+    const rows = rowsOf(await query(
+      `SELECT rv.id, rv.marking_result_id, rv.assignment_id, a.file_path
+       FROM revision_submissions rv JOIN assignments a ON a.id = rv.assignment_id
+       WHERE rv.series_id = ? AND rv.track_id = ?`,
+      [series.id, trackId]
+    ));
+    if (rows.some((row) => activeRevisionJobs.has(row.id))) return res.status(409).json({ error: 'A draft in this chapter is still being processed. Delete it when it has finished.' });
+    for (const row of rows) await deleteRevisionRow(row);
+    await query('DELETE FROM revision_tracks WHERE id = ?', [trackId]);
+    res.json({ success: true, deleted_revisions: rows.length });
+  } catch (error) {
+    console.error('Chapter delete error:', error);
+    res.status(500).json({ error: 'Failed to delete the chapter' });
+  }
+});
+
+// Delete a series and all its revisions (POST for proxies that block DELETE).
+const deleteSeries = async (req, res) => {
   try {
     const seriesId = parseInt(req.params.id);
     const series = firstRow(await query(
@@ -915,7 +1106,9 @@ router.delete('/:id', requireAuth, requireRoles(['management', 'lecturer']), asy
     console.error('Error deleting revision series:', err);
     res.status(500).json({ error: err.message });
   }
-});
+};
+router.delete('/:id', requireAuth, requireRoles(['management', 'lecturer']), deleteSeries);
+router.post('/:id/delete', requireAuth, requireRoles(['management', 'lecturer']), deleteSeries);
 
 module.exports = router;
 // For tests.
