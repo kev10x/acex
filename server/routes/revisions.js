@@ -14,6 +14,7 @@ const { attachReviewComments } = require('../services/reviewCommentsService');
 const { answerDocumentQuestion } = require('../services/documentChatService');
 const { generateEditingCheck, compareEditing, summaryText } = require('../services/editingCheckService');
 const { generateImprovementPlan } = require('../services/improvementPlanService');
+const addonService = require('../services/addonService');
 const { findPhrasePages, reviewAnchorPhrase } = require('../services/pdfAnnotator');
 
 const router = express.Router();
@@ -377,11 +378,15 @@ const improvementPlanView = (plan, markingResultId) => {
   return plan || null;
 };
 
-async function runFullMarking({ series, seriesId, revisionNumber, assignmentId, extractedText, rubricObj, userId, isMySQL }) {
+async function runFullMarking({ series, seriesId, revisionNumber, assignmentId, extractedText, rubricObj, userId, user, isMySQL }) {
   const markingResult = await generateMarking(extractedText, rubricObj, null, null, null, 'strict', assignmentId);
+  // Add-ons of the uploader's organisation (no user recorded: as before the marketplace).
+  const allowed = (addonId) => (user ? addonService.addonAllowed(user, addonId) : Promise.resolve(true));
 
   // Treatise, thesis or dissertation: detailed comments tied to locations (checked on the next revision).
-  await attachReviewComments({ markingResult, text: extractedText, documentType: markingResult.document_type, rubric: rubricObj });
+  if (await allowed('thesis_comments')) {
+    await attachReviewComments({ markingResult, text: extractedText, documentType: markingResult.document_type, rubric: rubricObj });
+  }
 
   const totalPoints = parseFloat(series.total_points) || 1;
   const progressScore = Math.min(100, Math.round((markingResult.total_score / totalPoints) * 100 * 10) / 10);
@@ -427,7 +432,7 @@ async function runFullMarking({ series, seriesId, revisionNumber, assignmentId, 
     }
   }
   // "Improvements to be made" table (non-fatal: it can be generated later from the tracker).
-  await saveImprovementPlan({
+  if (await allowed('improvement_table')) await saveImprovementPlan({
     markingResultId,
     text: extractedText,
     scores: markingResult.scores || [],
@@ -446,7 +451,7 @@ async function runFullMarking({ series, seriesId, revisionNumber, assignmentId, 
 // 'processing' to 'completed' or 'failed' (with the reason); the tracker refreshes until done.
 const activeRevisionJobs = new Map();
 
-async function processRevision({ revisionId, seriesId, revisionNumber, assignmentId, filePath, originalName, checkType, userId }) {
+async function processRevision({ revisionId, seriesId, revisionNumber, assignmentId, filePath, originalName, checkType, userId, user = null }) {
   const isMySQL = process.env.DATABASE_URL?.startsWith('mysql:');
   try {
     const series = firstRow(await query(
@@ -464,7 +469,7 @@ async function processRevision({ revisionId, seriesId, revisionNumber, assignmen
       await query('UPDATE assignments SET status = ? WHERE id = ?', ['completed', assignmentId]);
     }
 
-    const context = { series, seriesId, revisionNumber, assignmentId, extractedText, filePath, originalName, userId, isMySQL };
+    const context = { series, seriesId, revisionNumber, assignmentId, extractedText, filePath, originalName, userId, user, isMySQL };
     let outcome;
     if (checkType === 'editing') {
       outcome = await runEditingCheck(context);
@@ -512,6 +517,10 @@ router.post('/:id/upload', requireAuth, requireRoles(['management', 'lecturer'])
     const countResult = firstRow(await query('SELECT COUNT(*) AS cnt FROM revision_submissions WHERE series_id = ?', [seriesId]));
     const revisionNumber = (parseInt(countResult?.cnt || countResult?.count || 0)) + 1;
     const checkType = req.body?.check_type === 'editing' ? 'editing' : 'full';
+    if (checkType === 'editing' && !(await addonService.addonAllowed(req.user, 'editing_check'))) {
+      fs.unlink(file.path, () => {});
+      return res.status(403).json(addonService.addonMissingError('editing_check'));
+    }
 
     const isMySQL = process.env.DATABASE_URL?.startsWith('mysql:');
     const assignResult = isMySQL
@@ -540,7 +549,7 @@ router.post('/:id/upload', requireAuth, requireRoles(['management', 'lecturer'])
 
     startRevisionJob({
       revisionId, seriesId, revisionNumber, assignmentId,
-      filePath: file.path, originalName: file.originalname, checkType, userId: req.user.id
+      filePath: file.path, originalName: file.originalname, checkType, userId: req.user.id, user: req.user
     });
 
     res.status(202).json({
@@ -561,6 +570,7 @@ router.post('/:id/upload', requireAuth, requireRoles(['management', 'lecturer'])
 // made" table for a marked revision (e.g. one marked before the table existed).
 router.post('/:id/revisions/:number/improvements', requireAuth, requireRoles(['management', 'lecturer']), async (req, res) => {
   try {
+    if (!(await addonService.addonAllowed(req.user, 'improvement_table'))) return res.status(403).json(addonService.addonMissingError('improvement_table'));
     const seriesId = parseInt(req.params.id, 10);
     const number = parseInt(req.params.number, 10);
     const series = firstRow(await query('SELECT id FROM revision_series WHERE id = ? AND user_id = ?', [seriesId, req.user.id]));
@@ -629,7 +639,7 @@ router.post('/:id/revisions/:number/retry', requireAuth, requireRoles(['manageme
     startRevisionJob({
       revisionId: revision.id, seriesId, revisionNumber: revision.revision_number, assignmentId: revision.assignment_id,
       filePath: revision.file_path, originalName: revision.filename,
-      checkType: revision.check_type === 'editing' ? 'editing' : 'full', userId: req.user.id
+      checkType: revision.check_type === 'editing' ? 'editing' : 'full', userId: req.user.id, user: req.user
     });
     res.status(202).json({ success: true, status: 'processing' });
   } catch (error) {
@@ -834,6 +844,7 @@ router.post('/:id/revisions/:number/compare', requireAuth, requireRoles(['manage
 // the changes from the previous revision and whether earlier feedback was addressed.
 router.post('/:id/chat', requireAuth, requireRoles(['management', 'lecturer']), async (req, res) => {
   try {
+    if (!(await addonService.addonAllowed(req.user, 'document_chat'))) return res.status(403).json(addonService.addonMissingError('document_chat'));
     const seriesId = parseInt(req.params.id, 10);
     const series = firstRow(await query(
       `SELECT rs.*, r.name AS rubric_name, r.total_points

@@ -8,6 +8,7 @@ const { requireAuth, requireAdmin, generateToken, normalizeRole, parseUserFeatur
 const emailService = require('../services/emailService');
 const accountSetup = require('../services/accountSetupService');
 const { recordAuditEvent, getRequestMetadata } = require('../services/auditEventService');
+const addonService = require('../services/addonService');
 
 const router = express.Router();
 const SUPER_ADMIN_EMAIL = (process.env.SUPER_ADMIN_EMAIL || 'kkativu@gmail.com').trim().toLowerCase();
@@ -41,7 +42,10 @@ async function ensureOrganisationIdByName(nameRaw) {
   const existingId = await findOrganisationIdByName(name);
   if (existingId) return existingId;
   const inserted = await query('INSERT INTO organisations (name) VALUES ($1)', [name]);
-  return inserted.insertId || inserted.lastID || inserted.rows?.[0]?.id || null;
+  const id = inserted.insertId || inserted.lastID || inserted.rows?.[0]?.id || null;
+  // New organisations start with the basic setup; management adds add-ons in the marketplace.
+  if (id) await addonService.initialiseNewOrganisation(id).catch((e) => console.warn('Add-on setup for new organisation failed:', e.message));
+  return id;
 }
 
 function isSuperAdmin(user) {
@@ -86,6 +90,15 @@ function buildAuthUserPayload(user, impersonation = null) {
     is_super_admin: isSuperAdmin(user),
     impersonation
   };
+}
+
+// The session user plus the organisation's active add-ons (null = everything, e.g. the super admin).
+async function authUserPayload(user, impersonation = null) {
+  const payload = buildAuthUserPayload(user, impersonation);
+  payload.addons = payload.is_super_admin
+    ? null
+    : await addonService.activeAddonIds(user.organisation_id).catch(() => null);
+  return payload;
 }
 
 async function auditAdminAction(req, action, targetUserId, metadata = {}) {
@@ -302,7 +315,7 @@ router.post('/login', authLimiter, [
 
     res.json({
       message: 'Login successful',
-      user: buildAuthUserPayload(user),
+      user: await authUserPayload(user),
       token
     });
   } catch (error) {
@@ -334,7 +347,7 @@ router.get('/me', requireAuth, async (req, res) => {
 
     res.json({
       user: {
-        ...buildAuthUserPayload(user, req.user?.impersonation || null),
+        ...(await authUserPayload(user, req.user?.impersonation || null)),
         created_at: user.created_at,
         last_login: user.last_login,
         email_verified: user.email_verified,
@@ -832,7 +845,7 @@ router.post('/admin/users/:id/impersonate', requireAuth, requireAdmin, async (re
       success: true,
       message: `Now impersonating ${targetUser.name || targetUser.email}`,
       token,
-      user: buildAuthUserPayload(targetUser, impersonation)
+      user: await authUserPayload(targetUser, impersonation)
     });
   } catch (error) {
     console.error('Impersonate user error:', error);
@@ -1205,6 +1218,7 @@ router.post('/admin/organisations', requireAuth, requireAdmin, [
     if (ex) return res.status(400).json({ error: 'Organisation already exists' });
     const ins = await query('INSERT INTO organisations (name) VALUES ($1)', [name]);
     const id = ins.insertId || ins.lastID || ins.rows?.[0]?.id;
+    if (id) await addonService.initialiseNewOrganisation(id).catch((e) => console.warn('Add-on setup for new organisation failed:', e.message));
 
     await recordAuditEvent({
       user_id: req.user?.id || null,

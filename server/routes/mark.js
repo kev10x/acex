@@ -6,6 +6,7 @@ const aiConfig = require('../config/ai-config');
 const aiService = require('../services/aiService');
 const { annotatePdfWithIssues, buildReviewIssues, findPhrasePages, reviewAnchorPhrase } = require('../services/pdfAnnotator');
 const { attachReviewComments } = require('../services/reviewCommentsService');
+const addonService = require('../services/addonService');
 const {
   chunkArray,
   getDocumentAnchorCandidates,
@@ -43,7 +44,8 @@ const resolveStudentName = (studentName, assignment) => {
 };
 
 // Treatise, thesis or dissertation: add detailed review comments (section and, for PDFs, page).
-const prepareReviewComments = async ({ markingResult, assignment, assignmentText, docType, rubric, provider }) => {
+const prepareReviewComments = async ({ markingResult, assignment, assignmentText, docType, rubric, provider, user = null }) => {
+  if (user && !(await addonService.addonAllowed(user, 'thesis_comments'))) return;
   await attachReviewComments({ markingResult, text: assignmentText, documentType: docType, rubric, provider });
   const comments = markingResult?.review_comments;
   if (!comments?.length || !assignment?.file_path || !isPdfDocument(getAssignmentDisplayName(assignment))) return;
@@ -786,7 +788,7 @@ router.post('/single', requireAuth, async (req, res) => {
         });
       }
 
-      await prepareReviewComments({ markingResult, assignment, assignmentText, docType, rubric, provider });
+      await prepareReviewComments({ markingResult, assignment, assignmentText, docType, rubric, provider, user: req.user });
 
       const versionResult = await query(
         'SELECT COALESCE(MAX(version), 0) as max_version FROM marking_results WHERE assignment_id = ?',
@@ -1315,7 +1317,7 @@ router.post('/multiple', requireAuth, async (req, res) => {
             continue;
           }
 
-          await prepareReviewComments({ markingResult, assignment, assignmentText, docType, rubric, provider });
+          await prepareReviewComments({ markingResult, assignment, assignmentText, docType, rubric, provider, user: req.user });
 
           const markingWithId = await saveMarkingResult({
             userId: req.user.id,

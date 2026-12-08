@@ -289,6 +289,11 @@ const requireFeature = (featureName) => {
       if (!allowed) {
         return res.status(403).json({ error: 'This feature is not enabled for your account. Contact an administrator.' });
       }
+      // Features that belong to a marketplace add-on also need the add-on for the organisation.
+      const addonId = addons().ADDON_FOR_FEATURE[featureName];
+      if (addonId && !(await addons().isAddonActive(req.user.organisation_id, addonId))) {
+        return res.status(403).json(addonMissing(addonId));
+      }
       next();
     } catch (error) {
       console.error('Feature check error:', error);
@@ -297,7 +302,34 @@ const requireFeature = (featureName) => {
   };
 };
 
+// Loaded lazily: the add-on service and this module are used by each other's callers.
+const addons = () => require('../services/addonService');
+const addonMissing = (addonId) => {
+  const addon = addons().ADDONS.find((a) => a.id === addonId);
+  return {
+    error: `${addon ? `"${addon.name}"` : 'This feature'} is not added for your organisation. Management can add it in the Add-on Marketplace.`,
+    addon: addonId
+  };
+};
+
+/**
+ * Require an organisation add-on. Without a signed-in user it lets the request through, so the
+ * route's own authentication decides (public pages such as taking an assessment are unaffected);
+ * mount after optionalAuth when used in front of a whole router.
+ */
+const requireAddon = (addonId) => async (req, res, next) => {
+  try {
+    if (!req.user || req.user.is_super_admin || isSuperAdminEmail(req.user.email)) return next();
+    if (await addons().isAddonActive(req.user.organisation_id, addonId)) return next();
+    return res.status(403).json(addonMissing(addonId));
+  } catch (error) {
+    console.error('Add-on check error:', error);
+    return res.status(500).json({ error: 'Authorization error' });
+  }
+};
+
 module.exports = {
+  requireAddon,
   authenticateToken,
   requireAuth,
   requireAdmin,

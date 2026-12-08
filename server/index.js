@@ -90,6 +90,9 @@ for (const dir of PUBLIC_UPLOAD_DIRS) {
 
 // API router (mount at /api and optionally at BASE_PATH + /api when proxy forwards full path e.g. /tools/api)
 const apiRouter = express.Router();
+// Add-on marketplace: whole sections that belong to an add-on are switched off when it is removed.
+const { optionalAuth, requireAddon } = require('./middleware/auth');
+require('./services/addonService').startHealthChecks();
 apiRouter.use('/auth', require('./routes/auth'));
 apiRouter.use('/upload', require('./routes/upload'));
 apiRouter.use('/rubrics', require('./routes/rubrics'));
@@ -100,20 +103,21 @@ apiRouter.use('/batches', batchesRouter);
 apiRouter.use('/rubric-generator', require('./routes/rubric-generator'));
 apiRouter.use('/reports', require('./routes/reports'));
 apiRouter.use('/mcq', require('./routes/mcq'));
-apiRouter.use('/training', require('./routes/training'));
+apiRouter.use('/training', optionalAuth, requireAddon('model_training'), require('./routes/training'));
 apiRouter.use('/local-models', require('./routes/local-models'));
 apiRouter.use('/assessments', require('./routes/assessments'));
 apiRouter.use('/content', require('./routes/content'));
 apiRouter.use('/modules', require('./routes/modules'));
 apiRouter.use('/courses', require('./routes/courses'));
 apiRouter.use('/cohorts', require('./routes/cohorts'));
-apiRouter.use('/moodle', require('./routes/moodle'));
-apiRouter.use('/slide-gen', require('./routes/slideGen'));
-apiRouter.use('/video-gen', require('./routes/videoGen'));
-apiRouter.use('/course-builder', require('./routes/courseBuilder'));
+apiRouter.use('/moodle', optionalAuth, requireAddon('moodle_integration'), require('./routes/moodle'));
+apiRouter.use('/slide-gen', optionalAuth, requireAddon('presentation_studio'), require('./routes/slideGen'));
+apiRouter.use('/video-gen', optionalAuth, requireAddon('video_generator'), require('./routes/videoGen'));
+apiRouter.use('/course-builder', optionalAuth, requireAddon('lesson_content'), require('./routes/courseBuilder'));
 apiRouter.use('/privacy', require('./routes/privacy'));
 apiRouter.use('/pptx-jobs', require('./routes/pptxJobs'));
-apiRouter.use('/revisions', require('./routes/revisions'));
+apiRouter.use('/revisions', optionalAuth, requireAddon('revision_tracker'), require('./routes/revisions'));
+apiRouter.use('/marketplace', require('./routes/marketplace'));
 apiRouter.use('/system', require('./routes/system'));
 apiRouter.use('/ai-diagnostics', require('./routes/aiDiagnostics'));
 apiRouter.get('/health', (req, res) => {
