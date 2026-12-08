@@ -265,3 +265,10 @@ module.exports = {
   describeRevision,
   MAX_QUESTION_CHARS
 };
+
+// Usage dashboard: AI calls made here count towards the "document_chat" add-on.
+const { withFeature } = require('./aiUsageService');
+for (const name of ['answerDocumentQuestion']) {
+  const fn = module.exports[name];
+  module.exports[name] = (...args) => withFeature('document_chat', () => fn(...args));
+}

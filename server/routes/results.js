@@ -18,6 +18,7 @@ const { buildHeuristicAnchorsMap, buildIssuesWithAnchors } = require('../service
 const { normalizeEditedComments } = require('../services/reviewCommentsService');
 const { answerDocumentQuestion } = require('../services/documentChatService');
 const addonService = require('../services/addonService');
+const { sendDocumentPreview } = require('../services/documentPreviewService');
 
 const router = express.Router();
 const SUPER_ADMIN_EMAIL = (process.env.SUPER_ADMIN_EMAIL || 'kkativu@gmail.com').trim().toLowerCase();
@@ -1384,6 +1385,27 @@ router.get('/annotated-pdf/:resultId', requireAuth, async (req, res) => {
       error: 'Failed to get annotated PDF',
       details: error.message
     });
+  }
+});
+
+// Preview of the marked document for the preview pane: a PDF inline, other documents as text.
+router.get('/preview/:resultId', requireAuth, async (req, res) => {
+  try {
+    const rows = rowsOf(await query(`
+      SELECT a.filename, a.file_path, a.extracted_text
+      FROM marking_results mr
+      JOIN assignments a ON mr.assignment_id = a.id
+      WHERE mr.id = ? AND mr.user_id = ?
+    `, [Number(req.params.resultId), req.user.id]));
+    if (!rows.length) return res.status(404).json({ error: 'Result not found' });
+    const { filename, file_path: filePath, extracted_text: extractedText } = rows[0];
+    return await sendDocumentPreview(res, {
+      filePath, filename, extractedText,
+      extract: (p, name) => require('../services/documentExtractService').extractTextFromDocument(p, name)
+    });
+  } catch (error) {
+    console.error('Result document preview error:', error);
+    if (!res.headersSent) res.status(500).json({ error: 'Failed to load the document preview' });
   }
 });
 

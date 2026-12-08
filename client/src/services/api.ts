@@ -561,6 +561,8 @@ export const resultsAPI = {
   getAnnotatedPDF: (resultId: number) => api.get(`/results/annotated-pdf/${resultId}`, { responseType: 'blob' }),
   getCommentedDocx: (resultId: number) => api.get(`/results/commented-docx/${resultId}`, { responseType: 'blob' }),
   getOriginalDocument: (resultId: number) => api.get(`/results/original/${resultId}`, { responseType: 'blob' }),
+  // Preview pane: a PDF, or JSON { kind: 'text', text } for other documents (both as a blob).
+  getPreview: (resultId: number) => api.get<Blob>(`/results/preview/${resultId}`, { responseType: 'blob' }),
   getAnalyticsOverview: () => api.get('/results/analytics/overview'),
   getManagementPerformance: () => api.get<ManagementPerformanceResponse>('/results/analytics/management-performance'),
   getCriteriaAnalytics: (rubricId: number) => api.get(`/results/analytics/criteria/${rubricId}`),
@@ -885,6 +887,9 @@ export const integrityAPI = {
     api.get<{ success: boolean; assessment: { id: number; code: string; title: string }; settings: IntegritySettings | null; attempts: IntegrityAttempt[] }>(`/assessments/attempts/assessment/${publishedId}`),
   getAttempt: (attemptId: number) =>
     api.get<{ success: boolean; attempt: IntegrityAttempt; events: IntegrityEvent[] }>(`/assessments/attempts/attempt/${attemptId}`),
+  // Preview pane for the submitted document (a PDF, or JSON text for other documents).
+  previewAttemptDocument: (attemptId: number) =>
+    api.get<Blob>(`/assessments/attempts/attempt/${attemptId}/document`, { responseType: 'blob' }),
   exportCsv: (publishedId: number) =>
     api.get(`/assessments/attempts/assessment/${publishedId}/export.csv`, { responseType: 'blob' }),
   updateSettings: (publishedId: number, settings: IntegritySettingsInput) =>
@@ -2814,6 +2819,27 @@ export interface AddonSetupInput {
   courses?: { id: number; level: MonitoringLevel }[];
 }
 
+/** Who may use an added add-on: everyone, or chosen departments and lecturers. */
+export interface AddonAccess {
+  mode: 'everyone' | 'selected';
+  department_ids: number[];
+  user_ids: number[];
+}
+
+export interface MarketplacePeople {
+  departments: { id: number; name: string }[];
+  lecturers: { id: number; name: string; department_id: number | null }[];
+}
+
+export interface MarketplaceUsage {
+  days: number;
+  since: string;
+  totals: { calls: number; errors: number; tokens: number; cost_usd: number };
+  by_feature: { feature: string; name: string; calls: number; errors: number; tokens: number; cost_usd: number }[];
+  by_user: { user_id: number | null; name: string; calls: number; cost_usd: number }[];
+  daily: { date: string; calls: number; cost_usd: number }[];
+}
+
 export interface MarketplaceAddon {
   id: string;
   name: string;
@@ -2826,6 +2852,7 @@ export interface MarketplaceAddon {
   setup_questions: AddonSetupQuestion[];
   course_plan: boolean;
   config: { answers: Record<string, string>; summary: string | null; applied_at: string | null } | null;
+  access?: AddonAccess | null;
   status: AddonStatus;
   installed_at: string | null;
   health: { ok: boolean; results: AddonHealthResult[] } | null;
@@ -2847,6 +2874,12 @@ export const marketplaceAPI = {
   // Suggested setup answers; ai: true asks the AI, from management's description of the organisation.
   suggest: (addonId: string, organisationId: number | null, body: { mode: 'add' | 'configure'; description?: string; ai?: boolean; current?: Record<string, string> }) =>
     api.post<AddonSetupSuggestion>(`/marketplace/${addonId}/suggest`, { organisation_id: organisationId ?? undefined, ...body }),
+  usage: (organisationId: number | null, days = 30) =>
+    api.get<MarketplaceUsage>('/marketplace/usage', { params: { days, ...(organisationId ? { organisation_id: organisationId } : {}) } }),
+  people: (organisationId: number | null) =>
+    api.get<MarketplacePeople>('/marketplace/people', { params: organisationId ? { organisation_id: organisationId } : undefined }),
+  setAccess: (addonId: string, organisationId: number | null, access: Pick<AddonAccess, 'mode'> & Partial<AddonAccess>) =>
+    api.post<MarketplaceView & { access: AddonAccess }>(`/marketplace/${addonId}/access`, { organisation_id: organisationId ?? undefined, access }),
   configure: (addonId: string, organisationId: number | null, setup: AddonSetupInput) =>
     api.post<MarketplaceView & { summary: string | null }>(`/marketplace/${addonId}/configure`, { organisation_id: organisationId ?? undefined, setup }),
   remove: (addonId: string, organisationId?: number | null) =>
@@ -2939,6 +2972,10 @@ export const revisionsApi = {
     const response = await api.post<{ success: boolean; improvement_plan: ImprovementPlan }>(`/revisions/${seriesId}/revisions/${revisionNumber}/improvements`);
     return response.data;
   },
+
+  // Preview pane for an uploaded draft (a PDF, or JSON text for other documents).
+  previewDocument: (seriesId: number, revisionNumber: number) =>
+    api.get<Blob>(`/revisions/${seriesId}/revisions/${revisionNumber}/document`, { responseType: 'blob' }),
 
   // Run a failed or interrupted revision again from its stored file.
   retryRevision: async (seriesId: number, revisionNumber: number) => {

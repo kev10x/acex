@@ -92,12 +92,13 @@ function buildAuthUserPayload(user, impersonation = null) {
   };
 }
 
-// The session user plus the organisation's active add-ons (null = everything, e.g. the super admin).
+// The session user plus the add-ons they may use: the organisation's active add-ons, less any
+// limited to other lecturers (null = everything, e.g. the super admin).
 async function authUserPayload(user, impersonation = null) {
   const payload = buildAuthUserPayload(user, impersonation);
   payload.addons = payload.is_super_admin
     ? null
-    : await addonService.activeAddonIds(user.organisation_id).catch(() => null);
+    : await addonService.addonsForUser({ ...user, role: user.role, department_id: user.department_id }).catch(() => null);
   return payload;
 }
 

@@ -217,3 +217,10 @@ module.exports = {
   ISSUE_TYPES,
   BEFORE_FIRST_CHAPTER
 };
+
+// Usage dashboard: AI calls made here count towards the "editing_check" add-on.
+const { withFeature } = require('./aiUsageService');
+for (const name of ['generateEditingCheck']) {
+  const fn = module.exports[name];
+  module.exports[name] = (...args) => withFeature('editing_check', () => fn(...args));
+}

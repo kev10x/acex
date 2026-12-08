@@ -30,6 +30,8 @@ function anthropicAcceptsTemperature(model) {
   return major < 4 || (major === 4 && minor <= 6);
 }
 
+const aiUsage = require('./aiUsageService');
+
 class AIService {
   constructor() {
     // Initialize OpenAI client
@@ -99,7 +101,21 @@ class AIService {
    * @param {number} params.seed - Seed for reproducibility (OpenAI only)
    * @returns {Promise<Object>} Completion result with standardized format
    */
-  async createCompletion({ provider, model, messages, temperature, maxTokens, user = 'anonymous', seed = null, functions = null, function_call = null, response_format = null }) {
+  async createCompletion(params) {
+    // Every call is recorded for the organisation's usage dashboard (never affects the call).
+    const started = Date.now();
+    const selectedProvider = params?.provider || aiConfig.defaultProvider;
+    try {
+      const result = await this._createCompletionForProvider(params);
+      aiUsage.recordUsage({ provider: selectedProvider, model: params?.model, usage: result?.usage, ok: true, durationMs: Date.now() - started });
+      return result;
+    } catch (error) {
+      aiUsage.recordUsage({ provider: selectedProvider, model: params?.model, usage: null, ok: false, durationMs: Date.now() - started });
+      throw error;
+    }
+  }
+
+  async _createCompletionForProvider({ provider, model, messages, temperature, maxTokens, user = 'anonymous', seed = null, functions = null, function_call = null, response_format = null }) {
     const selectedProvider = provider || aiConfig.defaultProvider;
 
     if (selectedProvider === 'openai') {

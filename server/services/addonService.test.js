@@ -6,7 +6,7 @@ const path = require('path');
 const { loadWithMocks } = require('../test-utils/loadWithMocks');
 
 // In-memory stand-in for the SQL the add-on service issues.
-function setup({ organisations = { 5: { webcam_policy: null } }, stuckRevisions = [], courses = [], published = [] } = {}) {
+function setup({ organisations = { 5: { webcam_policy: null } }, heal = {}, courses = [], published = [] } = {}) {
   const rows = new Map(); // `${org}:${addon}` -> row
   const statements = [];
   const query = async (sql, params = []) => {
@@ -33,6 +33,15 @@ function setup({ organisations = { 5: { webcam_policy: null } }, stuckRevisions 
       Object.assign(rows.get(`${org}:${addon}`), { config_json: config });
       return { rows: [] };
     }
+    if (q.startsWith('UPDATE organisation_addons SET access_json = ?')) {
+      const [access, org, addon] = params;
+      Object.assign(rows.get(`${org}:${addon}`), { access_json: access });
+      return { rows: [] };
+    }
+    if (q.startsWith('SELECT id, name FROM departments WHERE organisation_id = ?')) return { rows: [{ id: 1, name: 'Law' }, { id: 2, name: 'Nursing' }] };
+    if (q.startsWith('SELECT id, name, department_id FROM users WHERE organisation_id = ?')) {
+      return { rows: [{ id: 20, name: 'Ada', department_id: 1 }, { id: 21, name: 'Ben', department_id: null }] };
+    }
     if (q.startsWith('SELECT c.id, c.name, c.code, c.integrity_policy FROM courses')) return { rows: courses };
     if (q.startsWith('SELECT course_id, assessment_json FROM published_assessments')) return { rows: published.map((p) => ({ course_id: p.course_id, assessment_json: JSON.stringify({ title: p.title }) })) };
     if (q.startsWith('UPDATE courses SET integrity_policy = ?')) {
@@ -49,15 +58,18 @@ function setup({ organisations = { 5: { webcam_policy: null } }, stuckRevisions 
     if (q.includes('WHERE 1 = 0')) return { rows: [] };
     if (q.startsWith('SELECT webcam_policy FROM organisations')) return { rows: [organisations[params[0]] || {}] };
     if (q.startsWith('UPDATE organisations SET webcam_policy')) { organisations[params[1]].webcam_policy = params[0]; return { rows: [] }; }
-    if (q.startsWith('SELECT rv.id FROM revision_submissions')) return { rows: stuckRevisions };
-    if (q.startsWith("UPDATE revision_submissions SET status = 'failed'")) return { rows: [] };
     if (q.startsWith('SELECT mr.id, mr.improvement_plan')) return { rows: [] };
     throw new Error(`Unexpected SQL in test: ${q}`);
   };
   const connection = { '../database/connection': { query } };
   const policy = loadWithMocks(path.join(__dirname, 'courseIntegrityPolicyService.js'), connection);
   const setupService = loadWithMocks(path.join(__dirname, 'addonSetupService.js'), { ...connection, './courseIntegrityPolicyService': policy.module });
-  const loaded = loadWithMocks(path.join(__dirname, 'addonService.js'), { ...connection, './addonSetupService': setupService.module });
+  // The healers live in the revisions route (they know which jobs are running).
+  const healers = {
+    healRevisions: async () => ({ released: 0, retried: 0, keeps_failing: 0, last_error: null, ...(heal.revisions || {}) }),
+    healImprovementPlans: async () => ({ released: 0, retried: 0, keeps_failing: 0, last_error: null, ...(heal.plans || {}) })
+  };
+  const loaded = loadWithMocks(path.join(__dirname, 'addonService.js'), { ...connection, './addonSetupService': setupService.module, '../routes/revisions': healers });
   const restore = () => { loaded.restore(); setupService.restore(); policy.restore(); };
   return { service: loaded.module, rows, organisations, statements, courses, published, restore };
 }
@@ -122,17 +134,25 @@ test('removing an add-on removes what depends on it and runs its teardown', asyn
   assert.equal(await service.isAddonActive(5, 'monitored_assessments'), false);
 });
 
-test('health checks fix what is safe (stuck revisions) and flag a missing AI key', async (t) => {
-  const { service, rows, statements, restore } = setup({ stuckRevisions: [{ id: 41 }, { id: 42 }] });
+test('health checks heal what is safe (interrupted and failed revisions), flag repeated failures and a missing AI key', async (t) => {
+  const heal = { revisions: { released: 1, retried: 2 } };
+  const { service, rows, restore } = setup({ heal });
   t.after(restore);
   await service.initialiseNewOrganisation(5);
   await service.installAddon({ organisationId: 5, addonId: 'revision_tracker', userId: 7 });
   await service.waitForSetups();
-  const health = JSON.parse(rows.get('5:revision_tracker').health_json);
-  const stuck = health.results.find((r) => r.id === 'stuck_revisions');
-  assert.deepEqual([stuck.ok, stuck.fixed], [true, true]);
-  assert.match(stuck.message, /Released 2 revisions/);
-  assert.equal(statements.filter((s) => s.startsWith("UPDATE revision_submissions SET status = 'failed'")).length, 2);
+  let health = JSON.parse(rows.get('5:revision_tracker').health_json);
+  const healed = health.results.find((r) => r.id === 'heal_revisions');
+  assert.deepEqual([healed.ok, healed.fixed], [true, true]);
+  assert.equal(healed.message, 'Released 1 revision interrupted by a restart and retried 2 revisions that had failed.');
+  assert.equal(statusOf(rows, 5, 'revision_tracker'), 'active');
+
+  heal.revisions = { keeps_failing: 3, last_error: 'AI marking failed: rate limited' };
+  await service.checkOrganisation(5);
+  health = JSON.parse(rows.get('5:revision_tracker').health_json);
+  assert.match(health.results.find((r) => r.id === 'failing_revisions').message, /^3 revisions failed again after an automatic retry \(latest: "AI marking failed: rate limited"\)/);
+  assert.equal(statusOf(rows, 5, 'revision_tracker'), 'needs_attention', 'repeated failures are reported to management');
+  heal.revisions = {};
 
   const savedKey = process.env.OPENAI_API_KEY;
   const savedProvider = process.env.AI_PROVIDER;
@@ -214,4 +234,34 @@ test('house style from the editing check setup reaches the prompts; settings can
   await assert.rejects(service.configureAddon({ organisationId: 5, addonId: 'thesis_comments', setup: {} }), /Add this add-on first/);
   await assert.rejects(service.configureAddon({ organisationId: 5, addonId: 'document_chat', setup: {} }), /no settings/);
   assert.equal(await service.houseStyleFor(null), null);
+});
+
+test('an add-on can be limited to chosen departments and lecturers; management and students are never limited', async (t) => {
+  const { service, rows, restore } = setup();
+  t.after(restore);
+  await service.initialiseNewOrganisation(5);
+  await service.installAddon({ organisationId: 5, addonId: 'document_chat', userId: 7 });
+  await service.waitForSetups();
+  const lecturer = (id, department) => ({ id, role: 'lecturer', organisation_id: 5, department_id: department });
+
+  assert.equal(await service.addonAccess(lecturer(30, 2), 'document_chat'), 'allowed', 'everyone by default');
+  const access = await service.setAddonAccess({ organisationId: 5, addonId: 'document_chat', access: { mode: 'selected', department_ids: [1, 99], user_ids: ['21', 500] } });
+  assert.deepEqual(access, { mode: 'selected', department_ids: [1], user_ids: [21] }, 'ids outside the organisation are dropped');
+
+  assert.equal(await service.addonAccess(lecturer(20, 1), 'document_chat'), 'allowed', 'in a chosen department');
+  assert.equal(await service.addonAccess(lecturer(21, null), 'document_chat'), 'allowed', 'a chosen lecturer');
+  assert.equal(await service.addonAccess(lecturer(30, 2), 'document_chat'), 'restricted');
+  assert.equal(await service.addonAccess({ id: 31, role: 'user', organisation_id: 5 }, 'document_chat'), 'restricted', "'user' is a lecturer");
+  assert.equal(await service.addonAccess({ id: 8, role: 'management', organisation_id: 5 }, 'document_chat'), 'allowed');
+  assert.equal(await service.addonAccess({ id: 9, role: 'student', organisation_id: 5 }, 'document_chat'), 'allowed');
+  assert.equal(await service.addonAccess(lecturer(30, 2), 'editing_check'), 'missing');
+  assert.deepEqual(await service.addonsForUser(lecturer(30, 2)), [], 'the menus follow');
+  assert.deepEqual(await service.addonsForUser(lecturer(20, 1)), ['document_chat']);
+  assert.match(service.addonDeniedError('document_chat', 'restricted').error, /only to selected lecturers/);
+  assert.equal((await service.describeOrganisation(5)).addons.find((a) => a.id === 'document_chat').access.mode, 'selected');
+
+  await service.setAddonAccess({ organisationId: 5, addonId: 'document_chat', access: { mode: 'everyone' } });
+  assert.equal(rows.get('5:document_chat').access_json, null);
+  assert.equal(await service.addonAccess(lecturer(30, 2), 'document_chat'), 'allowed');
+  await assert.rejects(service.setAddonAccess({ organisationId: 5, addonId: 'editing_check', access: { mode: 'everyone' } }), /Add this add-on first/);
 });

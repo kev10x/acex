@@ -8,6 +8,7 @@ const { query } = require('../database/connection');
 const { requireAuth, requireRoles } = require('../middleware/auth');
 const addons = require('../services/addonService');
 const addonSetup = require('../services/addonSetupService');
+const aiUsage = require('../services/aiUsageService');
 const { recordAuditEvent, getRequestMetadata } = require('../services/auditEventService');
 
 const router = express.Router();
@@ -124,6 +125,53 @@ router.post('/:addonId/configure', requireAuth, requireRoles(['management']), as
     if (error.status === 404 || error.status === 409) return res.status(error.status).json({ error: error.message });
     console.error('Add-on configure error:', error);
     res.status(500).json({ error: 'Failed to save the settings' });
+  }
+});
+
+// AI usage and estimated cost by add-on, person and day (last `days` days).
+router.get('/usage', requireAuth, requireRoles(['management']), async (req, res) => {
+  try {
+    const target = await resolveOrganisation(req, req.query.organisation_id);
+    if (target.status) return res.status(target.status).json({ error: target.error });
+    if (target.id == null) return res.status(400).json({ error: 'Choose an organisation first.' });
+    const usage = await aiUsage.summarise(target.id, req.query.days);
+    const names = new Map([...addons.ADDONS.map((a) => [a.id, a.name]), ...addons.CORE_FEATURES.map((f) => [f.id, f.name])]);
+    names.set('marketplace_setup', 'Add-on setup suggestions');
+    names.set('other', 'Other');
+    usage.by_feature = usage.by_feature.map((f) => ({ ...f, name: names.get(f.feature) || f.feature }));
+    res.json({ success: true, organisation_id: target.id, ...usage });
+  } catch (error) {
+    console.error('Marketplace usage error:', error);
+    res.status(500).json({ error: 'Failed to load usage' });
+  }
+});
+
+// Departments and lecturers, for choosing who may use an add-on.
+router.get('/people', requireAuth, requireRoles(['management']), async (req, res) => {
+  try {
+    const target = await resolveOrganisation(req, req.query.organisation_id);
+    if (target.status) return res.status(target.status).json({ error: target.error });
+    if (target.id == null) return res.status(400).json({ error: 'Choose an organisation first.' });
+    res.json({ success: true, ...(await addons.organisationPeople(target.id)) });
+  } catch (error) {
+    console.error('Marketplace people error:', error);
+    res.status(500).json({ error: 'Failed to load departments and lecturers' });
+  }
+});
+
+// Who may use an added add-on: { mode: 'everyone' } or { mode: 'selected', department_ids, user_ids }.
+router.post('/:addonId/access', requireAuth, requireRoles(['management']), async (req, res) => {
+  try {
+    const target = await resolveOrganisation(req, req.body?.organisation_id);
+    if (target.status) return res.status(target.status).json({ error: target.error });
+    if (target.id == null) return res.status(400).json({ error: 'Choose an organisation first.' });
+    const access = await addons.setAddonAccess({ organisationId: target.id, addonId: req.params.addonId, access: req.body?.access });
+    await audit(req, 'addon_access_changed', target.id, { addon: req.params.addonId, access });
+    res.json({ success: true, access, ...(await view(req, target.id)) });
+  } catch (error) {
+    if (error.status === 404 || error.status === 409) return res.status(error.status).json({ error: error.message });
+    console.error('Add-on access error:', error);
+    res.status(500).json({ error: 'Failed to save who can use the add-on' });
   }
 });
 

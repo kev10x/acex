@@ -807,6 +807,25 @@ const createAttemptsRouter = ({ createSubmission }) => {
   });
 
   // Listing an attempt's webcam images counts as viewing them, and is audit-logged.
+  // Preview of the submitted document (a PDF inline, other documents as text).
+  router.get('/attempt/:attemptId/document', requireAuth, requireStaff, withViewableAttempt(async (req, res, { row }) => {
+    if (!row.submission_id) return res.status(404).json({ error: 'This attempt has no submitted document yet.' });
+    const doc = firstRow(await query(
+      `SELECT a.filename, a.file_path, a.extracted_text
+       FROM assessment_submissions s JOIN assignments a ON a.id = s.assignment_id
+       WHERE s.id = $1`,
+      [row.submission_id]
+    ));
+    if (!doc) return res.status(404).json({ error: 'Submission not found' });
+    const { sendDocumentPreview } = require('../services/documentPreviewService');
+    return sendDocumentPreview(res, {
+      filePath: doc.file_path,
+      filename: doc.filename,
+      extractedText: doc.extracted_text,
+      extract: (p, name) => require('../services/documentExtractService').extractTextFromDocument(p, name)
+    });
+  }));
+
   router.get('/attempt/:attemptId/media', requireAuth, requireStaff, withViewableAttempt(async (req, res, { row }) => {
     const media = rowsOf(await query(
       'SELECT id, kind, reason, mime_type, bytes, client_time, created_at, expires_at FROM assessment_attempt_media WHERE attempt_id = $1 ORDER BY id',

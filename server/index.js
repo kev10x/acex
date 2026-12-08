@@ -90,6 +90,8 @@ for (const dir of PUBLIC_UPLOAD_DIRS) {
 
 // API router (mount at /api and optionally at BASE_PATH + /api when proxy forwards full path e.g. /tools/api)
 const apiRouter = express.Router();
+// AI usage per organisation and feature: requests (and the jobs they start) carry their context.
+apiRouter.use(require('./services/aiUsageService').middleware);
 // Add-on marketplace: whole sections that belong to an add-on are switched off when it is removed.
 const { optionalAuth, requireAddon } = require('./middleware/auth');
 require('./services/addonService').startHealthChecks();

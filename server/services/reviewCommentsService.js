@@ -276,3 +276,10 @@ module.exports = {
   locateQuote,
   splitIntoParts
 };
+
+// Usage dashboard: AI calls made here count towards the "thesis_comments" add-on.
+const { withFeature } = require('./aiUsageService');
+for (const name of ['generateReviewComments', 'attachReviewComments']) {
+  const fn = module.exports[name];
+  module.exports[name] = (...args) => withFeature('thesis_comments', () => fn(...args));
+}

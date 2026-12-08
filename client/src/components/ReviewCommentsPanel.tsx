@@ -18,11 +18,14 @@ const toDraft = (comment: ReviewComment): Draft => ({ ...comment, key: `c${draft
 export default function ReviewCommentsPanel({
   comments,
   title,
-  onSave
+  onSave,
+  onLocate
 }: {
   comments: ReviewComment[];
   title?: string;
   onSave?: (comments: Partial<ReviewComment>[]) => Promise<void>;
+  /** Show the comment's place in the document preview (its page, or its quoted words). */
+  onLocate?: (target: { page?: number | null; quote?: string | null }) => void;
 }) {
   const [majorOnly, setMajorOnly] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -172,6 +175,11 @@ export default function ReviewCommentsPanel({
                         <span className="capitalize">{c.category}</span>
                         {c.criterion && <span>· {c.criterion}</span>}
                         {c.edited && <span className="italic">· edited</span>}
+                        {onLocate && (c.page || c.quote) && (
+                          <button type="button" onClick={() => onLocate({ page: c.page ?? null, quote: c.quote ?? null })} className="font-medium text-primary-700 hover:underline">
+                            Show in document
+                          </button>
+                        )}
                       </p>
                     </div>
                   </li>

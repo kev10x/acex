@@ -16,6 +16,8 @@ const { generateEditingCheck, compareEditing, summaryText } = require('../servic
 const { generateImprovementPlan } = require('../services/improvementPlanService');
 const addonService = require('../services/addonService');
 const { findPhrasePages, reviewAnchorPhrase } = require('../services/pdfAnnotator');
+const { sendDocumentPreview } = require('../services/documentPreviewService');
+const aiUsage = require('../services/aiUsageService');
 
 const router = express.Router();
 
@@ -360,7 +362,7 @@ const outstandingFeedback = (comparison) => (Array.isArray(comparison?.previous_
   .filter((item) => item.status === 'not_addressed' || item.status === 'partly_addressed');
 
 // Stored as { rows, generated_at } when ready, or { status: 'generating' | 'failed', ... }.
-async function saveImprovementPlan({ markingResultId, text, scores, overallFeedback, reviewComments, corrections, languageIssueCount, comparison }) {
+async function saveImprovementPlan({ markingResultId, text, scores, overallFeedback, reviewComments, corrections, languageIssueCount, comparison, autoRetried = false }) {
   if (!markingResultId) return null;
   try {
     const plan = await generateImprovementPlan({
@@ -370,7 +372,7 @@ async function saveImprovementPlan({ markingResultId, text, scores, overallFeedb
     await query('UPDATE marking_results SET improvement_plan = ? WHERE id = ?', [JSON.stringify(plan), markingResultId]);
     return plan;
   } catch (error) {
-    const failed = { status: 'failed', error: String(error?.message || 'The improvement plan could not be built.').slice(0, 500) };
+    const failed = { status: 'failed', error: String(error?.message || 'The improvement plan could not be built.').slice(0, 500), ...(autoRetried ? { auto_retried: true } : {}) };
     await query('UPDATE marking_results SET improvement_plan = ? WHERE id = ?', [JSON.stringify(failed), markingResultId]).catch(() => {});
     throw error;
   }
@@ -591,6 +593,28 @@ router.post('/:id/upload', requireAuth, requireRoles(['management', 'lecturer'])
   }
 });
 
+// Build a revision's improvement table in the background (one long AI call can outlast the web
+// proxy); the tracker refreshes. `revision` has the marked revision's text and marking.
+async function startImprovementPlanJob(markingResultId, revision, { autoRetried = false } = {}) {
+  const generating = { status: 'generating', started_at: new Date().toISOString(), ...(autoRetried ? { auto_retried: true } : {}) };
+  await query('UPDATE marking_results SET improvement_plan = ? WHERE id = ?', [JSON.stringify(generating), markingResultId]);
+  const job = saveImprovementPlan({
+    markingResultId,
+    text: revision.extracted_text || '',
+    scores: parseJson(revision.scores, []) || [],
+    overallFeedback: revision.feedback || '',
+    reviewComments: parseJson(revision.review_comments, []) || [],
+    corrections: parseJson(revision.corrections, []) || [],
+    languageIssueCount: (parseJson(revision.language_errors, []) || []).length,
+    comparison: parseJson(revision.comparison_json, null),
+    autoRetried
+  })
+    .catch((e) => console.warn('Improvement plan failed:', e.message))
+    .finally(() => activePlanJobs.delete(markingResultId));
+  activePlanJobs.set(markingResultId, job);
+  return generating;
+}
+
 // POST /api/revisions/:id/revisions/:number/improvements — (re)build the "Improvements to be
 // made" table for a marked revision (e.g. one marked before the table existed).
 router.post('/:id/revisions/:number/improvements', requireAuth, requireRoles(['management', 'lecturer']), async (req, res) => {
@@ -615,23 +639,7 @@ router.post('/:id/revisions/:number/improvements', requireAuth, requireRoles(['m
     }
     const markingResultId = Number(revision.marking_result_id);
     if (activePlanJobs.has(markingResultId)) return res.status(409).json({ error: 'The table is already being built' });
-
-    // Built in the background (one long AI call can outlast the web proxy); the tracker refreshes.
-    const generating = { status: 'generating', started_at: new Date().toISOString() };
-    await query('UPDATE marking_results SET improvement_plan = ? WHERE id = ?', [JSON.stringify(generating), markingResultId]);
-    const job = saveImprovementPlan({
-      markingResultId,
-      text: revision.extracted_text || '',
-      scores: parseJson(revision.scores, []) || [],
-      overallFeedback: revision.feedback || '',
-      reviewComments: parseJson(revision.review_comments, []) || [],
-      corrections: parseJson(revision.corrections, []) || [],
-      languageIssueCount: (parseJson(revision.language_errors, []) || []).length,
-      comparison: parseJson(revision.comparison_json, null)
-    })
-      .catch((e) => console.warn('Improvement plan failed:', e.message))
-      .finally(() => activePlanJobs.delete(markingResultId));
-    activePlanJobs.set(markingResultId, job);
+    const generating = await startImprovementPlanJob(markingResultId, revision);
     res.status(202).json({ success: true, improvement_plan: generating });
   } catch (error) {
     console.error('Improvement plan error:', error);
@@ -725,6 +733,35 @@ router.get('/', requireAuth, async (req, res) => {
   } catch (err) {
     console.error('Error listing revision series:', err);
     res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/revisions/:id/revisions/:number/document — preview of an uploaded draft (a PDF inline,
+// other documents as text). Staff see their own series; students the series linked to them.
+router.get('/:id/revisions/:number/document', requireAuth, async (req, res) => {
+  try {
+    const isStudent = normalizeRole(req.user.role) === 'student';
+    const series = firstRow(await query(
+      `SELECT id FROM revision_series WHERE id = ? AND ${isStudent ? 'student_user_id' : 'user_id'} = ?`,
+      [parseInt(req.params.id, 10), req.user.id]
+    ));
+    if (!series) return res.status(404).json({ error: 'Series not found' });
+    const revision = firstRow(await query(
+      `SELECT a.filename, a.file_path, a.extracted_text
+       FROM revision_submissions rv JOIN assignments a ON a.id = rv.assignment_id
+       WHERE rv.series_id = ? AND rv.revision_number = ?`,
+      [series.id, parseInt(req.params.number, 10)]
+    ));
+    if (!revision) return res.status(404).json({ error: 'Revision not found' });
+    return await sendDocumentPreview(res, {
+      filePath: revision.file_path,
+      filename: revision.filename,
+      extractedText: revision.extracted_text,
+      extract: extractTextFromDocument
+    });
+  } catch (error) {
+    console.error('Revision document preview error:', error);
+    if (!res.headersSent) res.status(500).json({ error: 'Failed to load the document preview' });
   }
 });
 
@@ -1110,7 +1147,107 @@ const deleteSeries = async (req, res) => {
 router.delete('/:id', requireAuth, requireRoles(['management', 'lecturer']), deleteSeries);
 router.post('/:id/delete', requireAuth, requireRoles(['management', 'lecturer']), deleteSeries);
 
+// ---------------------------------------------------------------------------
+// Self-healing (run by the add-on health checks): work left behind by a restart is released,
+// and work that failed for a passing reason (rate limits, timeouts, an AI hiccup) is retried
+// automatically once. What keeps failing after that is reported to management.
+// ---------------------------------------------------------------------------
+
+// Failures a retry cannot fix (the lecturer has to act).
+const PERMANENT_FAILURE = /no text could be read|no longer exists|not added for your organisation|unsupported file|no longer on the server/i;
+const STUCK_MINUTES = 180;
+const RETRY_WINDOW_DAYS = 7;
+const PLAN_STUCK_MINUTES = 60;
+
+async function healRevisions(organisationId) {
+  const since = new Date(Date.now() - RETRY_WINDOW_DAYS * 24 * 60 * 60 * 1000);
+  const stuckBefore = new Date(Date.now() - STUCK_MINUTES * 60 * 1000);
+  const rows = rowsOf(await query(
+    `SELECT rv.id, rv.series_id, rv.revision_number, rv.assignment_id, rv.check_type, rv.status, rv.error_message,
+            rv.auto_retries, rv.uploaded_at, rs.user_id, a.file_path, a.filename
+     FROM revision_submissions rv
+     JOIN revision_series rs ON rs.id = rv.series_id
+     JOIN users u ON u.id = rs.user_id
+     JOIN assignments a ON a.id = rv.assignment_id
+     WHERE u.organisation_id = ? AND (rv.status = 'failed' OR rv.status = 'processing') AND rv.uploaded_at >= ?`,
+    [organisationId, since]
+  ));
+  const result = { released: 0, retried: 0, keeps_failing: 0, last_error: null };
+  const owners = new Map();
+  for (const row of rows) {
+    if (activeRevisionJobs.has(row.id)) continue;
+    let error = row.error_message;
+    if (row.status === 'processing') {
+      // Not running here: interrupted (e.g. a restart). Give a recent upload a little time.
+      if (new Date(row.uploaded_at) > stuckBefore && Number(row.auto_retries || 0) === 0) continue;
+      error = 'Processing was interrupted. Use Retry to run it again.';
+      await query("UPDATE revision_submissions SET status = 'failed', error_message = ? WHERE id = ?", [error, row.id]);
+      result.released += 1;
+    }
+    if (PERMANENT_FAILURE.test(error || '')) continue;
+    if (Number(row.auto_retries || 0) >= 1 || !row.file_path || !fs.existsSync(row.file_path)) {
+      result.keeps_failing += 1;
+      result.last_error = result.last_error || error || 'Processing failed';
+      continue;
+    }
+    await query("UPDATE revision_submissions SET status = 'processing', error_message = NULL, auto_retries = auto_retries + 1 WHERE id = ?", [row.id]);
+    if (!owners.has(row.user_id)) {
+      owners.set(row.user_id, firstRow(await query('SELECT id, role, organisation_id, department_id FROM users WHERE id = ?', [row.user_id]))
+        || { id: row.user_id, organisation_id: organisationId });
+    }
+    const owner = owners.get(row.user_id);
+    aiUsage.asUser(owner, null, () => startRevisionJob({
+      revisionId: row.id, seriesId: row.series_id, revisionNumber: row.revision_number, assignmentId: row.assignment_id,
+      filePath: row.file_path, originalName: row.filename,
+      checkType: row.check_type === 'editing' ? 'editing' : 'full', userId: row.user_id, user: owner
+    }));
+    result.retried += 1;
+  }
+  return result;
+}
+
+async function healImprovementPlans(organisationId) {
+  // JSON text formatting differs by database, so match loosely and check each plan here.
+  const rows = rowsOf(await query(
+    `SELECT mr.id, mr.improvement_plan, mr.scores, mr.feedback, mr.review_comments, mr.corrections, mr.language_errors,
+            rv.comparison_json, rs.user_id, a.extracted_text
+     FROM marking_results mr
+     JOIN revision_submissions rv ON rv.marking_result_id = mr.id
+     JOIN revision_series rs ON rs.id = rv.series_id
+     JOIN users u ON u.id = rs.user_id
+     JOIN assignments a ON a.id = rv.assignment_id
+     WHERE u.organisation_id = ? AND (mr.improvement_plan LIKE ? OR mr.improvement_plan LIKE ?)`,
+    [organisationId, '%generating%', '%failed%']
+  ));
+  const cutoff = Date.now() - PLAN_STUCK_MINUTES * 60 * 1000;
+  const result = { released: 0, retried: 0, keeps_failing: 0, last_error: null };
+  for (const row of rows) {
+    const id = Number(row.id);
+    if (activePlanJobs.has(id)) continue;
+    let plan = parseJson(row.improvement_plan, null);
+    if (plan?.status === 'generating') {
+      if (plan.started_at && new Date(plan.started_at).getTime() >= cutoff) continue;
+      plan = { status: 'failed', error: 'Building the table was interrupted. Please try again.', ...(plan.auto_retried ? { auto_retried: true } : {}) };
+      await query('UPDATE marking_results SET improvement_plan = ? WHERE id = ?', [JSON.stringify(plan), id]);
+      result.released += 1;
+    }
+    if (plan?.status !== 'failed') continue;
+    if (plan.auto_retried) {
+      result.keeps_failing += 1;
+      result.last_error = result.last_error || plan.error || 'Building the table failed';
+      continue;
+    }
+    const owner = firstRow(await query('SELECT id, role, organisation_id, department_id FROM users WHERE id = ?', [row.user_id]))
+      || { id: row.user_id, organisation_id: organisationId };
+    await aiUsage.asUser(owner, 'improvement_table', () => startImprovementPlanJob(id, row, { autoRetried: true }));
+    result.retried += 1;
+  }
+  return result;
+}
+
 module.exports = router;
+module.exports.healRevisions = healRevisions;
+module.exports.healImprovementPlans = healImprovementPlans;
 // For tests.
 module.exports.generateRevisionComparison = generateRevisionComparison;
 module.exports.previousFeedbackItems = previousFeedbackItems;

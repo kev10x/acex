@@ -1040,6 +1040,32 @@ const initDatabase = async () => {
         if ((addonConfigCheck.rows?.[0]?.count || addonConfigCheck?.[0]?.count || 0) === 0) {
           await query(`ALTER TABLE organisation_addons ADD COLUMN config_json TEXT NULL`);
         }
+        // Who may use an add-on: everyone, or chosen departments and lecturers
+        const addonAccessCheck = await query(`
+          SELECT COUNT(*) as count FROM information_schema.COLUMNS
+          WHERE table_schema = DATABASE() AND table_name = 'organisation_addons' AND column_name = 'access_json'
+        `);
+        if ((addonAccessCheck.rows?.[0]?.count || addonAccessCheck?.[0]?.count || 0) === 0) {
+          await query(`ALTER TABLE organisation_addons ADD COLUMN access_json TEXT NULL`);
+        }
+        // AI usage per organisation and feature (usage dashboard)
+        await query(`
+          CREATE TABLE IF NOT EXISTS ai_usage_events (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            organisation_id INT NULL,
+            user_id INT NULL,
+            feature VARCHAR(64) NOT NULL,
+            provider VARCHAR(50) NULL,
+            model VARCHAR(120) NULL,
+            prompt_tokens INT NOT NULL DEFAULT 0,
+            completion_tokens INT NOT NULL DEFAULT 0,
+            cost_usd DECIMAL(12, 6) NULL,
+            status VARCHAR(10) NOT NULL DEFAULT 'ok',
+            duration_ms INT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            KEY idx_ai_usage_org_created (organisation_id, created_at)
+          )
+        `);
 
         // Background marking jobs (marking takes longer than the web proxy waits)
         await query(`
@@ -1098,7 +1124,7 @@ const initDatabase = async () => {
         }
 
         // Revision tracker: uploads are processed in the background ('processing' → 'completed' | 'failed')
-        for (const [column, definition] of [['status', "VARCHAR(20) NOT NULL DEFAULT 'completed'"], ['error_message', 'TEXT NULL']]) {
+        for (const [column, definition] of [['status', "VARCHAR(20) NOT NULL DEFAULT 'completed'"], ['error_message', 'TEXT NULL'], ['auto_retries', 'INT NOT NULL DEFAULT 0']]) {
           const columnCheck = await query(`
             SELECT COUNT(*) as count
             FROM information_schema.COLUMNS
@@ -2923,6 +2949,24 @@ const initDatabase = async () => {
         `);
         // Each add-on's setup answers (house style, course monitoring plan, ...)
         await query(`ALTER TABLE organisation_addons ADD COLUMN IF NOT EXISTS config_json TEXT NULL`);
+        await query(`ALTER TABLE organisation_addons ADD COLUMN IF NOT EXISTS access_json TEXT NULL`);
+        await query(`
+          CREATE TABLE IF NOT EXISTS ai_usage_events (
+            id BIGSERIAL PRIMARY KEY,
+            organisation_id INTEGER NULL,
+            user_id INTEGER NULL,
+            feature VARCHAR(64) NOT NULL,
+            provider VARCHAR(50) NULL,
+            model VARCHAR(120) NULL,
+            prompt_tokens INTEGER NOT NULL DEFAULT 0,
+            completion_tokens INTEGER NOT NULL DEFAULT 0,
+            cost_usd NUMERIC(12, 6) NULL,
+            status VARCHAR(10) NOT NULL DEFAULT 'ok',
+            duration_ms INTEGER NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+          )
+        `);
+        await query(`CREATE INDEX IF NOT EXISTS idx_ai_usage_org_created ON ai_usage_events(organisation_id, created_at)`);
 
         // Background marking jobs (marking takes longer than the web proxy waits)
         await query(`
@@ -2960,6 +3004,8 @@ const initDatabase = async () => {
           )
         `);
         await query(`ALTER TABLE revision_submissions ADD COLUMN IF NOT EXISTS track_id INTEGER NULL`);
+        // Self-healing: a failed revision is retried automatically once
+        await query(`ALTER TABLE revision_submissions ADD COLUMN IF NOT EXISTS auto_retries INTEGER NOT NULL DEFAULT 0`);
         
         // Check if batch_id column exists in assignments
         const batchIdCheck = await query(`
