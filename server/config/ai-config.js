@@ -218,6 +218,11 @@ module.exports = {
       ollama: { model: process.env.OLLAMA_MODEL || 'llama3.2', maxTokens: 4000, temperature: 0.1 }
     },
     // "Improvements to be made" table for a marked revision (one call).
+    addonSetup: {
+      openai: { model: taskModel('openai', 'addonSetup', 'small'), maxTokens: 6000, temperature: 0.2 },
+      anthropic: { model: taskModel('anthropic', 'addonSetup', 'small'), maxTokens: 3000, temperature: 0.2 },
+      ollama: { model: process.env.OLLAMA_MODEL || 'llama3.2', maxTokens: 2000, temperature: 0.2 }
+    },
     improvementPlan: {
       openai: { model: taskModel('openai', 'improvementPlan', 'large'), maxTokens: 12000, temperature: 0.2 },
       anthropic: { model: taskModel('anthropic', 'improvementPlan', 'small'), maxTokens: 8000, temperature: 0.2 },

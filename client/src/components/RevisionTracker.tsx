@@ -6,7 +6,9 @@ import {
   ChevronRight,
   FolderOpen,
   Loader2,
+  Pencil,
   Plus,
+  Trash2,
   TrendingUp,
   Upload,
   X,
@@ -27,7 +29,8 @@ import {
   type RevisionFeedbackCheck,
   type RevisionSeriesListItem,
   type RevisionSubmission,
-  type RevisionSeries
+  type RevisionSeries,
+  type RevisionTrack
 } from '../services/api';
 import api from '../services/api';
 import { getApiErrorMessage } from '../services/api';
@@ -318,7 +321,7 @@ function ComparisonPanel({ comparison, onRecompare }: { comparison: RevisionComp
 
 // ─── Revision still being processed, or failed ────────────────────────────────
 
-export function PendingRevisionCard({ revision, onRetry }: { revision: RevisionSubmission; onRetry?: () => Promise<void> }) {
+export function PendingRevisionCard({ revision, onRetry, onDelete }: { revision: RevisionSubmission; onRetry?: () => Promise<void>; onDelete?: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const editing = revision.check_type === 'editing';
@@ -338,11 +341,11 @@ export function PendingRevisionCard({ revision, onRetry }: { revision: RevisionS
   return (
     <div className={`flex flex-wrap items-center gap-3 rounded-xl border px-4 py-3 ${failed ? 'border-red-200 bg-red-50' : 'border-primary-200 bg-primary-50/50'}`}>
       <span className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full bg-primary-100 text-sm font-bold text-primary-700">
-        {revision.revision_number}
+        {revision.draft_number ?? revision.revision_number}
       </span>
       <div className="min-w-0 flex-1">
         <p className="text-sm font-semibold text-gray-800">
-          Revision {revision.revision_number}
+          Revision {revision.draft_number ?? revision.revision_number}
           {editing && <span className="ml-2 rounded bg-sky-100 px-1.5 py-0.5 text-xs font-normal text-sky-800">editing check</span>}
           <span className="ml-2 text-xs font-normal text-gray-400">{revision.filename}</span>
         </p>
@@ -366,6 +369,17 @@ export function PendingRevisionCard({ revision, onRetry }: { revision: RevisionS
           {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Retry
         </button>
       )}
+      {failed && onDelete && (
+        <button
+          type="button"
+          onClick={() => { onDelete().catch((e) => setError(getApiErrorMessage(e, 'Could not delete it.'))); }}
+          disabled={busy}
+          aria-label={`Delete revision ${revision.draft_number ?? revision.revision_number}`}
+          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-red-700 hover:bg-red-100 disabled:opacity-50"
+        >
+          <Trash2 className="h-3.5 w-3.5" /> Delete
+        </button>
+      )}
     </div>
   );
 }
@@ -379,7 +393,8 @@ function RevisionCard({
   isExpanded,
   onToggle,
   onRecompare,
-  onBuildImprovements
+  onBuildImprovements,
+  onDelete
 }: {
   revision: RevisionSubmission;
   totalPoints: number;
@@ -388,10 +403,14 @@ function RevisionCard({
   onToggle: () => void;
   onRecompare?: () => Promise<void>;
   onBuildImprovements?: () => Promise<void>;
+  onDelete?: () => Promise<void>;
 }) {
   const { user } = useAuth();
+  // Numbered within its chapter (the whole document when the series has no chapters).
+  const number = revision.draft_number ?? revision.revision_number;
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   // Revision 2+ can always be compared again by staff, also when the comparison failed outright.
-  const canCompare = revision.revision_number > 1 && Boolean(onRecompare);
+  const canCompare = number > 1 && Boolean(onRecompare);
   // An editing check has language issues only: no rubric scores, progress or criterion comparison.
   const isEditing = revision.check_type === 'editing';
   const editingComparison = isEditing ? (revision.comparison as unknown as EditingComparison | null) : null;
@@ -424,19 +443,19 @@ function RevisionCard({
         className="w-full flex items-center gap-3 px-4 py-3 bg-white hover:bg-gray-50 text-left transition-colors"
       >
         <span className="flex-shrink-0 w-7 h-7 rounded-full bg-primary-100 text-primary-700 font-bold text-sm flex items-center justify-center">
-          {revision.revision_number}
+          {number}
         </span>
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2">
             <span className="text-sm font-semibold text-gray-800">
-              Revision {revision.revision_number}
+              Revision {number}
             </span>
             <span className="text-xs text-gray-400">
               {new Date(revision.uploaded_at).toLocaleDateString()}
             </span>
             {isEditing ? (
               <span className="text-xs bg-sky-100 text-sky-800 rounded px-1.5 py-0.5">editing check</span>
-            ) : revision.revision_number === 1 && (
+            ) : number === 1 && (
               <span className="text-xs bg-gray-100 text-gray-500 rounded px-1.5 py-0.5">baseline</span>
             )}
           </div>
@@ -447,7 +466,7 @@ function RevisionCard({
             </p>
           ) : (
             <div className="mt-1 w-48">
-              <ProgressBar score={revision.progress_score ?? 0} baseline={revision.revision_number > 1 ? baseline : undefined} />
+              <ProgressBar score={revision.progress_score ?? 0} baseline={number > 1 ? baseline : undefined} />
             </div>
           )}
         </div>
@@ -478,7 +497,7 @@ function RevisionCard({
           </div>
           <div className="p-4 bg-white">
             {activeTab === 'editing' && (
-              <EditingIssuesPanel issues={issues} title={`Revision ${revision.revision_number}${revision.filename ? ` – ${revision.filename}` : ''}: editing issues`} />
+              <EditingIssuesPanel issues={issues} title={`Revision ${number}${revision.filename ? ` – ${revision.filename}` : ''}: editing issues`} />
             )}
             {activeTab === 'comparison' && editingComparison && (
               <EditingComparisonPanel
@@ -489,7 +508,7 @@ function RevisionCard({
             {activeTab === 'improvements' && (
               <ImprovementsTable
                 plan={revision.improvement_plan}
-                title={`Revision ${revision.revision_number} improvements${revision.filename ? ` - ${revision.filename}` : ''}`}
+                title={`Revision ${number} improvements${revision.filename ? ` - ${revision.filename}` : ''}`}
                 onBuild={onBuildImprovements}
               />
             )}
@@ -502,7 +521,7 @@ function RevisionCard({
               </p>
             )}
             {activeTab === 'comments' && revision.review_comments && (
-              <ReviewCommentsPanel comments={revision.review_comments} title={`Revision ${revision.revision_number}${revision.filename ? ` – ${revision.filename}` : ''}`} />
+              <ReviewCommentsPanel comments={revision.review_comments} title={`Revision ${number}${revision.filename ? ` – ${revision.filename}` : ''}`} />
             )}
             {activeTab === 'comparison' && fullComparison && (
               <ComparisonPanel comparison={fullComparison} onRecompare={canCompare ? onRecompare : undefined} />
@@ -516,6 +535,18 @@ function RevisionCard({
             {activeTab === 'changes' && fullComparison?.changes && (
               <ChangesPanel changes={fullComparison.changes} />
             )}
+            {onDelete && (
+              <div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-gray-100 pt-3">
+                {deleteError && <span role="alert" className="text-xs text-red-700">{deleteError}</span>}
+                <button
+                  type="button"
+                  onClick={() => { setDeleteError(null); onDelete().catch((e) => setDeleteError(getApiErrorMessage(e, 'Could not delete this revision.'))); }}
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-red-700 hover:bg-red-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Delete this revision
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -524,6 +555,71 @@ function RevisionCard({
 }
 
 // ─── Series Detail View ───────────────────────────────────────────────────────
+
+type SeriesWithRevisions = RevisionSeries & { revisions: RevisionSubmission[]; tracks: RevisionTrack[] };
+// Which part of the series is shown: every chapter, the whole document, or one chapter.
+type TrackView = 'overview' | 'whole' | number;
+
+const inTrack = (view: TrackView) => (revision: RevisionSubmission) =>
+  view === 'whole' ? revision.track_id == null : revision.track_id === view;
+const draftNumberOf = (revision: RevisionSubmission) => revision.draft_number ?? revision.revision_number;
+
+// Every chapter at a glance: drafts, latest result and when it was last uploaded.
+function ChapterOverview({ series, onOpen }: { series: SeriesWithRevisions; onOpen: (view: TrackView) => void }) {
+  const rows: { view: TrackView; name: string }[] = [
+    ...(series.revisions.some((r) => r.track_id == null) ? [{ view: 'whole' as TrackView, name: 'Whole document' }] : []),
+    ...series.tracks.map((track) => ({ view: track.id as TrackView, name: track.name }))
+  ];
+  return (
+    <div className="overflow-x-auto rounded-xl border border-gray-200">
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
+            <th className="px-3 py-2 font-medium">Chapter</th>
+            <th className="px-3 py-2 font-medium">Drafts</th>
+            <th className="px-3 py-2 font-medium">Latest</th>
+            <th className="px-3 py-2 font-medium">Last upload</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(({ view, name }) => {
+            const drafts = series.revisions.filter(inTrack(view));
+            const latest = drafts[drafts.length - 1];
+            const marked = drafts.filter((r) => r.check_type !== 'editing' && r.progress_score != null);
+            const first = marked[0]?.progress_score;
+            const last = marked[marked.length - 1]?.progress_score;
+            let status: React.ReactNode = <span className="text-gray-400">No drafts yet</span>;
+            if (latest?.status === 'processing') status = <span className="inline-flex items-center gap-1 text-primary-700"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Processing</span>;
+            else if (latest?.status === 'failed') status = <span className="text-red-700">Failed</span>;
+            else if (latest?.check_type === 'editing') status = <span>{(latest.language_errors || []).length} editing issues</span>;
+            else if (last != null) {
+              status = (
+                <span className="font-semibold text-gray-800">
+                  {last.toFixed(1)}%
+                  {marked.length > 1 && first != null && (
+                    <span className={`ml-1.5 text-xs font-medium ${last - first >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>
+                      {last - first >= 0 ? '+' : ''}{(last - first).toFixed(1)}
+                    </span>
+                  )}
+                </span>
+              );
+            }
+            return (
+              <tr key={String(view)} className="border-t border-gray-100 hover:bg-gray-50">
+                <td className="px-3 py-2">
+                  <button type="button" onClick={() => onOpen(view)} className="text-left font-medium text-primary-700 hover:underline">{name}</button>
+                </td>
+                <td className="px-3 py-2 text-gray-700">{drafts.length}</td>
+                <td className="px-3 py-2">{status}</td>
+                <td className="px-3 py-2 text-xs text-gray-500">{latest ? new Date(latest.uploaded_at).toLocaleDateString() : '—'}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
 function SeriesDetail({
   series,
@@ -534,10 +630,16 @@ function SeriesDetail({
   readOnly,
   onRecompare,
   onRetry,
-  onBuildImprovements
+  onBuildImprovements,
+  onDeleteRevision,
+  onEdit,
+  onDeleteSeries,
+  onAddTrack,
+  onRenameTrack,
+  onDeleteTrack
 }: {
-  series: RevisionSeries & { revisions: RevisionSubmission[] };
-  onUpload: (file: File, checkType: RevisionCheckType) => void;
+  series: SeriesWithRevisions;
+  onUpload: (file: File, checkType: RevisionCheckType, trackId: number | null) => void;
   onBack: () => void;
   uploading: boolean;
   uploadError: string | null;
@@ -545,10 +647,26 @@ function SeriesDetail({
   onRecompare: (revisionNumber: number) => Promise<void>;
   onRetry: (revisionNumber: number) => Promise<void>;
   onBuildImprovements: (revisionNumber: number) => Promise<void>;
+  onDeleteRevision: (revision: RevisionSubmission, label: string) => Promise<void>;
+  onEdit: () => void;
+  onDeleteSeries: () => void;
+  onAddTrack: (name: string) => Promise<number | null>;
+  onRenameTrack: (trackId: number, name: string) => Promise<void>;
+  onDeleteTrack: (track: RevisionTrack) => Promise<boolean>;
 }) {
   const { user } = useAuth();
   const fileRef = useRef<HTMLInputElement>(null);
   const [expandedRevisions, setExpandedRevisions] = useState<Set<number>>(new Set());
+  const [view, setView] = useState<TrackView>(series.tracks.length ? 'overview' : 'whole');
+  const [trackError, setTrackError] = useState<string | null>(null);
+  const hasChapters = series.tracks.length > 0;
+
+  // A chapter that was deleted (or another series) falls back to a view that exists.
+  useEffect(() => {
+    if (typeof view === 'number' && !series.tracks.some((t) => t.id === view)) setView(series.tracks.length ? 'overview' : 'whole');
+    if (view === 'overview' && !series.tracks.length) setView('whole');
+  }, [series.tracks, view]);
+  useEffect(() => { setView(series.tracks.length ? 'overview' : 'whole'); }, [series.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const toggleRevision = (revNum: number) => {
     setExpandedRevisions(prev => {
@@ -559,8 +677,13 @@ function SeriesDetail({
     });
   };
 
+  const activeTrack = typeof view === 'number' ? series.tracks.find((t) => t.id === view) || null : null;
+  const viewName = view === 'overview' ? 'All chapters' : activeTrack ? activeTrack.name : 'Whole document';
+  const revisions = view === 'overview' ? [] : series.revisions.filter(inTrack(view));
+  const uploadTrackId = typeof view === 'number' ? view : null;
+
   // Progress comes from fully marked revisions; editing checks have no score.
-  const marked = series.revisions.filter((r) => r.check_type !== 'editing' && r.progress_score != null);
+  const marked = revisions.filter((r) => r.check_type !== 'editing' && r.progress_score != null);
   const baseline = marked[0]?.progress_score ?? undefined;
   const latest = marked[marked.length - 1]?.progress_score ?? 0;
   const delta = marked.length > 1 ? latest - (baseline ?? 0) : null;
@@ -569,98 +692,194 @@ function SeriesDetail({
   const handleDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault();
     const file = e.dataTransfer.files[0];
-    if (file) onUpload(file, checkType);
-  }, [onUpload, checkType]);
+    if (file) onUpload(file, checkType, uploadTrackId);
+  }, [onUpload, checkType, uploadTrackId]);
+
+  const addChapter = async () => {
+    const name = window.prompt('Name of the chapter (e.g. "Chapter 2: Literature review")');
+    if (!name || !name.trim()) return;
+    setTrackError(null);
+    try {
+      const id = await onAddTrack(name.trim());
+      if (id != null) setView(id);
+    } catch (e) {
+      setTrackError(getApiErrorMessage(e, 'Could not add the chapter.'));
+    }
+  };
+  const renameChapter = async () => {
+    if (!activeTrack) return;
+    const name = window.prompt('Rename the chapter', activeTrack.name);
+    if (!name || !name.trim() || name.trim() === activeTrack.name) return;
+    setTrackError(null);
+    try {
+      await onRenameTrack(activeTrack.id, name.trim());
+    } catch (e) {
+      setTrackError(getApiErrorMessage(e, 'Could not rename the chapter.'));
+    }
+  };
+  const deleteChapter = async () => {
+    if (!activeTrack) return;
+    setTrackError(null);
+    try {
+      if (await onDeleteTrack(activeTrack)) setView(series.tracks.length > 1 ? 'overview' : 'whole');
+    } catch (e) {
+      setTrackError(getApiErrorMessage(e, 'Could not delete the chapter.'));
+    }
+  };
+
+  const chapterTabs: { view: TrackView; label: string }[] = [
+    ...(hasChapters ? [{ view: 'overview' as TrackView, label: 'Overview' }] : []),
+    // Staff can always reach the whole document (e.g. to mark the assembled thesis at the end).
+    ...(!hasChapters || !readOnly || series.revisions.some((r) => r.track_id == null) ? [{ view: 'whole' as TrackView, label: 'Whole document' }] : []),
+    ...series.tracks.map((track) => ({ view: track.id as TrackView, label: track.name }))
+  ];
 
   return (
     <div className="flex flex-col gap-4">
       {/* Header */}
       <div className="flex items-start gap-3">
-        <button onClick={onBack} className="text-gray-400 hover:text-gray-600 mt-0.5">
+        <button onClick={onBack} className="text-gray-400 hover:text-gray-600 mt-0.5" aria-label="Back to the list">
           <ChevronRight className="w-5 h-5 rotate-180" />
         </button>
-        <div className="flex-1">
+        <div className="flex-1 min-w-0">
           <h2 className="text-lg font-semibold text-gray-900">{series.name}</h2>
-          <p className="text-sm text-gray-500">{series.student_name} · {series.rubric_name}</p>
-        </div>
-        <div className="text-right">
-          {marked.length > 0 ? (
-            <div className="text-2xl font-bold text-gray-900">{latest.toFixed(1)}%</div>
-          ) : (
-            <div className="text-sm text-gray-500">No marked revisions yet</div>
-          )}
-          {delta !== null && (
-            <div className={`text-sm font-semibold ${delta >= 0 ? 'text-emerald-600' : 'text-red-500'}`}>
-              {delta >= 0 ? '+' : ''}{delta.toFixed(1)}% since v1
+          <p className="text-sm text-gray-500">
+            {series.student_name} · {series.rubric_name}
+            {!readOnly && series.student_linked && <span className="ml-2 rounded bg-emerald-50 px-1.5 py-0.5 text-xs text-emerald-700">student can view</span>}
+          </p>
+          {!readOnly && (
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              <button type="button" onClick={onEdit} className="inline-flex items-center gap-1 rounded-md border border-gray-300 px-2 py-0.5 text-xs text-gray-700 hover:bg-gray-50">
+                <Pencil className="h-3.5 w-3.5" /> Edit series
+              </button>
+              <button type="button" onClick={onDeleteSeries} className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs text-red-700 hover:bg-red-50">
+                <Trash2 className="h-3.5 w-3.5" /> Delete series
+              </button>
             </div>
           )}
         </div>
+        {view !== 'overview' && (
+          <div className="text-right">
+            {marked.length > 0 ? (
+              <div className="text-2xl font-bold text-gray-900">{latest.toFixed(1)}%</div>
+            ) : (
+              <div className="text-sm text-gray-500">No marked revisions yet</div>
+            )}
+            {delta !== null && (
+              <div className={`text-sm font-semibold ${delta >= 0 ? 'text-emerald-600' : 'text-red-500'}`}>
+                {delta >= 0 ? '+' : ''}{delta.toFixed(1)}% since the first draft
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* Overall progress bar */}
-      {marked.length > 0 && <ProgressBar score={latest} baseline={baseline} />}
-
-      {/* What to do with the next upload — staff only */}
-      {!readOnly && (
-        <div role="radiogroup" aria-label="Check to run on the next upload" className="flex flex-wrap gap-2 text-sm">
-          {([
-            ['full', 'Full marking', 'Marks against the rubric and compares with the previous marking'],
-            ['editing', 'Editing check only', 'Spelling, grammar, punctuation and referencing, listed by chapter; no marks']
-          ] as const).filter(([value]) => value === 'full' || hasAddon(user, 'editing_check')).map(([value, label, hint]) => (
-            <label
-              key={value}
-              className={`flex min-w-[14rem] flex-1 cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 ${checkType === value ? 'border-primary-500 bg-primary-50' : 'border-gray-200 hover:bg-gray-50'}`}
-            >
-              <input
-                type="radio"
-                name="revision-check-type"
-                value={value}
-                checked={checkType === value}
-                onChange={() => setCheckType(value)}
-                disabled={uploading}
-                className="mt-0.5 text-primary-600 focus:ring-primary-500"
-              />
-              <span>
-                <span className="block font-medium text-gray-800">{label}</span>
-                <span className="block text-xs text-gray-500">{hint}</span>
-              </span>
-            </label>
-          ))}
+      {/* Chapters */}
+      {(hasChapters || !readOnly) && (
+        <div className="flex flex-col gap-2">
+          <div role="tablist" aria-label="Chapters" className="flex flex-wrap items-center gap-1.5">
+            {chapterTabs.map((tab) => (
+              <button
+                key={String(tab.view)}
+                type="button"
+                role="tab"
+                aria-selected={view === tab.view}
+                onClick={() => setView(tab.view)}
+                className={`max-w-[16rem] truncate rounded-full border px-3 py-1 text-xs font-medium ${view === tab.view ? 'border-primary-500 bg-primary-50 text-primary-800' : 'border-gray-200 text-gray-600 hover:bg-gray-50'}`}
+              >
+                {tab.label}
+              </button>
+            ))}
+            {!readOnly && (
+              <button type="button" onClick={addChapter} className="inline-flex items-center gap-1 rounded-full border border-dashed border-gray-300 px-3 py-1 text-xs text-gray-600 hover:bg-gray-50">
+                <Plus className="h-3.5 w-3.5" /> {hasChapters ? 'Chapter' : 'Assess chapter by chapter'}
+              </button>
+            )}
+          </div>
+          {!readOnly && activeTrack && (
+            <div className="flex flex-wrap gap-1.5 text-xs">
+              <button type="button" onClick={renameChapter} className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-gray-600 hover:bg-gray-100"><Pencil className="h-3 w-3" /> Rename chapter</button>
+              <button type="button" onClick={deleteChapter} className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-red-700 hover:bg-red-50"><Trash2 className="h-3 w-3" /> Delete chapter</button>
+            </div>
+          )}
+          {trackError && <p role="alert" className="text-xs text-red-700">{trackError}</p>}
         </div>
       )}
 
-      {/* Upload drop zone — staff only */}
-      {!readOnly && (
-        <div
-          onDragOver={e => e.preventDefault()}
-          onDrop={handleDrop}
-          className="border-2 border-dashed border-gray-300 rounded-xl p-5 text-center hover:border-primary-400 transition-colors cursor-pointer"
-          onClick={() => fileRef.current?.click()}
-        >
-          <input
-            ref={fileRef}
-            type="file"
-            accept=".pdf,.doc,.docx,.txt"
-            className="hidden"
-            onChange={e => { const f = e.target.files?.[0]; if (f) onUpload(f, checkType); e.target.value = ''; }}
-          />
-          {uploading ? (
-            <div className="flex flex-col items-center gap-2">
-              <Loader2 className="w-7 h-7 text-primary-500 animate-spin" />
-              <p className="text-sm text-gray-500">
-                Uploading…
-              </p>
-            </div>
-          ) : (
-            <div className="flex flex-col items-center gap-2">
-              <Upload className="w-7 h-7 text-gray-400" />
-              <p className="text-sm font-medium text-gray-600">
-                {checkType === 'editing' ? 'Drop a revision here for an editing check, or click to browse' : 'Drop a new revision here or click to browse'}
-              </p>
-              <p className="text-xs text-gray-400">PDF, DOCX, DOC, TXT</p>
+      {view === 'overview' ? (
+        <>
+          <ChapterOverview series={series} onOpen={setView} />
+          {!readOnly && <p className="text-xs text-gray-500">Open a chapter to upload its next draft. Each chapter is compared only with its own earlier drafts.</p>}
+        </>
+      ) : (
+        <>
+          {/* Overall progress bar */}
+          {marked.length > 0 && <ProgressBar score={latest} baseline={baseline} />}
+
+          {/* What to do with the next upload — staff only */}
+          {!readOnly && (
+            <div role="radiogroup" aria-label="Check to run on the next upload" className="flex flex-wrap gap-2 text-sm">
+              {([
+                ['full', 'Full marking', 'Marks against the rubric and compares with the previous marking'],
+                ['editing', 'Editing check only', 'Spelling, grammar, punctuation and referencing, listed by chapter; no marks']
+              ] as const).filter(([value]) => value === 'full' || hasAddon(user, 'editing_check')).map(([value, label, hint]) => (
+                <label
+                  key={value}
+                  className={`flex min-w-[14rem] flex-1 cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 ${checkType === value ? 'border-primary-500 bg-primary-50' : 'border-gray-200 hover:bg-gray-50'}`}
+                >
+                  <input
+                    type="radio"
+                    name="revision-check-type"
+                    value={value}
+                    checked={checkType === value}
+                    onChange={() => setCheckType(value)}
+                    disabled={uploading}
+                    className="mt-0.5 text-primary-600 focus:ring-primary-500"
+                  />
+                  <span>
+                    <span className="block font-medium text-gray-800">{label}</span>
+                    <span className="block text-xs text-gray-500">{hint}</span>
+                  </span>
+                </label>
+              ))}
             </div>
           )}
-        </div>
+
+          {/* Upload drop zone — staff only */}
+          {!readOnly && (
+            <div
+              onDragOver={e => e.preventDefault()}
+              onDrop={handleDrop}
+              className="border-2 border-dashed border-gray-300 rounded-xl p-5 text-center hover:border-primary-400 transition-colors cursor-pointer"
+              onClick={() => fileRef.current?.click()}
+            >
+              <input
+                ref={fileRef}
+                type="file"
+                accept=".pdf,.doc,.docx,.txt"
+                className="hidden"
+                aria-label={`Upload a draft of ${viewName}`}
+                onChange={e => { const f = e.target.files?.[0]; if (f) onUpload(f, checkType, uploadTrackId); e.target.value = ''; }}
+              />
+              {uploading ? (
+                <div className="flex flex-col items-center gap-2">
+                  <Loader2 className="w-7 h-7 text-primary-500 animate-spin" />
+                  <p className="text-sm text-gray-500">Uploading…</p>
+                </div>
+              ) : (
+                <div className="flex flex-col items-center gap-2">
+                  <Upload className="w-7 h-7 text-gray-400" />
+                  <p className="text-sm font-medium text-gray-600">
+                    {activeTrack
+                      ? `Drop the next draft of ${activeTrack.name} here, or click to browse`
+                      : checkType === 'editing' ? 'Drop a revision here for an editing check, or click to browse' : 'Drop a new revision here or click to browse'}
+                  </p>
+                  <p className="text-xs text-gray-400">PDF, DOCX, DOC, TXT</p>
+                </div>
+              )}
+            </div>
+          )}
+        </>
       )}
 
       {uploadError && (
@@ -671,52 +890,59 @@ function SeriesDetail({
       )}
 
       {/* Revision timeline */}
-      <div className="space-y-2">
-        <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide">
-          Revisions ({series.revisions.length})
-        </h3>
-        {series.revisions.length === 0 ? (
-          <p className="text-sm text-gray-400">No revisions yet. Upload the first document above.</p>
-        ) : (
-          [...series.revisions].reverse().map(rev => (rev.status === 'processing' || rev.status === 'failed') ? (
-            <PendingRevisionCard
-              key={`${rev.id}-${rev.status}`}
-              revision={rev}
-              onRetry={readOnly ? undefined : () => onRetry(rev.revision_number)}
-            />
+      {view !== 'overview' && (
+        <div className="space-y-2">
+          <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide">
+            {hasChapters ? `${viewName}: drafts` : 'Revisions'} ({revisions.length})
+          </h3>
+          {revisions.length === 0 ? (
+            <p className="text-sm text-gray-400">{readOnly ? 'No revisions yet.' : 'No revisions yet. Upload the first document above.'}</p>
           ) : (
-            <RevisionCard
-              key={rev.id}
-              revision={rev}
-              totalPoints={series.total_points}
-              baseline={baseline}
-              isExpanded={expandedRevisions.has(rev.revision_number)}
-              onToggle={() => toggleRevision(rev.revision_number)}
-              onRecompare={readOnly ? undefined : () => onRecompare(rev.revision_number)}
-              onBuildImprovements={readOnly ? undefined : () => onBuildImprovements(rev.revision_number)}
-            />
-          ))
-        )}
-      </div>
-      {!readOnly && hasAddon(user, 'document_chat') && series.revisions.some((r) => !r.status || r.status === 'completed') && <RevisionChat series={series} />}
+            [...revisions].reverse().map(rev => (rev.status === 'processing' || rev.status === 'failed') ? (
+              <PendingRevisionCard
+                key={`${rev.id}-${rev.status}`}
+                revision={rev}
+                onRetry={readOnly ? undefined : () => onRetry(rev.revision_number)}
+                onDelete={readOnly || rev.status !== 'failed' ? undefined : () => onDeleteRevision(rev, `revision ${draftNumberOf(rev)} of ${viewName}`)}
+              />
+            ) : (
+              <RevisionCard
+                key={rev.id}
+                revision={rev}
+                totalPoints={series.total_points}
+                baseline={baseline}
+                isExpanded={expandedRevisions.has(rev.revision_number)}
+                onToggle={() => toggleRevision(rev.revision_number)}
+                onRecompare={readOnly ? undefined : () => onRecompare(rev.revision_number)}
+                onBuildImprovements={readOnly ? undefined : () => onBuildImprovements(rev.revision_number)}
+                onDelete={readOnly ? undefined : () => onDeleteRevision(rev, `revision ${draftNumberOf(rev)} of ${viewName}`)}
+              />
+            ))
+          )}
+        </div>
+      )}
+      {!readOnly && view !== 'overview' && hasAddon(user, 'document_chat') && revisions.some((r) => !r.status || r.status === 'completed') && (
+        <RevisionChat series={series} revisions={revisions} scope={hasChapters ? viewName : null} />
+      )}
     </div>
   );
 }
 
 // ─── Lecturer chat about a revision ───────────────────────────────────────────
 
-function RevisionChat({ series }: { series: RevisionSeries & { revisions: RevisionSubmission[] } }) {
-  const processed = series.revisions.filter((r) => !r.status || r.status === 'completed');
-  const latest = (processed[processed.length - 1] || series.revisions[series.revisions.length - 1]).revision_number;
+function RevisionChat({ series, revisions, scope = null }: { series: RevisionSeries; revisions: RevisionSubmission[]; scope?: string | null }) {
+  const processed = revisions.filter((r) => !r.status || r.status === 'completed');
+  const latest = (processed[processed.length - 1] || revisions[revisions.length - 1]).revision_number;
   const [revisionNumber, setRevisionNumber] = useState(latest);
   // Follow the newest revision when one is uploaded.
   useEffect(() => { setRevisionNumber(latest); }, [series.id, latest]);
-  const current = series.revisions.find((r) => r.revision_number === revisionNumber);
+  const current = revisions.find((r) => r.revision_number === revisionNumber);
+  const numberOf = (n: number) => revisions.find((r) => r.revision_number === n)?.draft_number ?? n;
 
   return (
     <DocumentChatWidget
       contextKey={`series-${series.id}-revision-${revisionNumber}`}
-      title={`${series.name}: revision ${revisionNumber}`}
+      title={`${series.name}${scope ? ` · ${scope}` : ''}: revision ${numberOf(revisionNumber)}`}
       subtitle={[series.student_name, current?.filename].filter(Boolean).join(' · ') || undefined}
       headerExtra={processed.length > 1 ? (
         <label className="flex items-center gap-2">
@@ -728,7 +954,7 @@ function RevisionChat({ series }: { series: RevisionSeries & { revisions: Revisi
           >
             {[...processed].reverse().map((r) => (
               <option key={r.revision_number} value={r.revision_number}>
-                {r.revision_number}{r.revision_number === latest ? ' (latest)' : ''}
+                {numberOf(r.revision_number)}{r.revision_number === latest ? ' (latest)' : ''}
               </option>
             ))}
           </select>
@@ -739,7 +965,7 @@ function RevisionChat({ series }: { series: RevisionSeries & { revisions: Revisi
         'List the referencing errors',
         'Which earlier errors are still not fixed?',
         'Are there patterns in the grammar mistakes?'
-      ] : revisionNumber > 1 ? [
+      ] : numberOf(revisionNumber) > 1 ? [
         'Which earlier comments are still not addressed?',
         'What are the most significant changes in this revision?',
         'Did the changes improve the weakest criterion?',
@@ -853,6 +1079,108 @@ function CreateSeriesModal({
   );
 }
 
+// ─── Edit Series Modal ────────────────────────────────────────────────────────
+
+function EditSeriesModal({
+  series,
+  rubrics,
+  onClose,
+  onSave
+}: {
+  series: RevisionSeries;
+  rubrics: Rubric[];
+  onClose: () => void;
+  onSave: (data: { name: string; student_name: string; rubric_id: number; link_student: boolean }) => Promise<{ link_requested: boolean; link_found: boolean }>;
+}) {
+  const [name, setName] = useState(series.name);
+  const [studentName, setStudentName] = useState(series.student_name);
+  const [rubricId, setRubricId] = useState(series.rubric_id);
+  const [linkStudent, setLinkStudent] = useState(Boolean(series.student_linked));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  // The current rubric is listed even if it is not one of the lecturer's own.
+  const options = rubrics.some((r) => r.id === series.rubric_id)
+    ? rubrics
+    : [{ id: series.rubric_id, name: series.rubric_name, total_points: series.total_points }, ...rubrics];
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim() || !studentName.trim()) return;
+    setSaving(true);
+    setError('');
+    setNotice('');
+    try {
+      const result = await onSave({ name: name.trim(), student_name: studentName.trim(), rubric_id: rubricId, link_student: linkStudent });
+      if (result.link_requested && !result.link_found) {
+        setNotice(`Saved. No student account named "${studentName.trim()}" was found, so the series is not linked yet.`);
+        setLinkStudent(false);
+      } else {
+        onClose();
+      }
+    } catch (err) {
+      setError(getApiErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const inputClass = 'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 bg-white shadow-sm';
+  return (
+    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4" role="dialog" aria-modal="true" aria-labelledby="edit-series-title">
+      <div className="bg-white rounded-2xl shadow-xl w-full max-w-md">
+        <div className="flex items-center justify-between px-5 py-4 border-b">
+          <h2 id="edit-series-title" className="text-base font-semibold text-gray-900">Edit series</h2>
+          <button onClick={onClose} className="text-gray-400 hover:text-gray-600" aria-label="Close"><X className="w-5 h-5" /></button>
+        </div>
+        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+          <div>
+            <label htmlFor="edit-series-name" className="block text-sm font-medium text-gray-700 mb-1">Series name</label>
+            <input id="edit-series-name" value={name} onChange={(e) => setName(e.target.value)} className={inputClass} required />
+          </div>
+          <div>
+            <label htmlFor="edit-series-student" className="block text-sm font-medium text-gray-700 mb-1">Student name</label>
+            <input id="edit-series-student" value={studentName} onChange={(e) => setStudentName(e.target.value)} className={inputClass} required />
+          </div>
+          <label className="flex items-start gap-2 text-sm text-gray-700">
+            <input type="checkbox" checked={linkStudent} onChange={(e) => setLinkStudent(e.target.checked)} className="mt-0.5 rounded text-primary-600 focus:ring-primary-500" />
+            <span>
+              Link to the student's account
+              <span className="block text-xs text-gray-500">Matched by name; the student can then follow their progress.</span>
+            </span>
+          </label>
+          <div>
+            <label htmlFor="edit-series-rubric" className="block text-sm font-medium text-gray-700 mb-1">Rubric</label>
+            <select id="edit-series-rubric" value={rubricId} onChange={(e) => setRubricId(parseInt(e.target.value, 10))} className={inputClass}>
+              {options.map((r) => <option key={r.id} value={r.id}>{r.name} ({r.total_points} pts)</option>)}
+            </select>
+            {rubricId !== series.rubric_id && (
+              <p className="mt-1 text-xs text-amber-700">Revisions uploaded from now on are marked against this rubric; revisions already marked keep their marks.</p>
+            )}
+          </div>
+          {notice && <p role="status" className="text-sm text-amber-800">{notice}</p>}
+          {error && (
+            <p className="text-sm text-red-600 flex items-center gap-1.5"><AlertCircle className="w-4 h-4 flex-shrink-0" />{error}</p>
+          )}
+          <div className="flex gap-3 pt-1">
+            <button type="button" onClick={onClose} className="flex-1 border border-gray-300 text-gray-700 rounded-lg py-2 text-sm font-medium hover:bg-gray-50">
+              {notice ? 'Close' : 'Cancel'}
+            </button>
+            <button
+              type="submit"
+              disabled={saving || !name.trim() || !studentName.trim()}
+              className="flex-1 bg-primary-600 text-white rounded-lg py-2 text-sm font-semibold hover:bg-primary-700 disabled:opacity-50 flex items-center justify-center gap-2 shadow-sm transition-colors"
+            >
+              {saving && <Loader2 className="w-4 h-4 animate-spin" />}
+              Save
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
 // ─── Student Folder List ──────────────────────────────────────────────────────
 
 function StudentFolderList({
@@ -943,7 +1271,8 @@ export default function RevisionTracker({ readOnly = false }: { readOnly?: boole
   const [byStudent, setByStudent] = useState<Record<string, RevisionSeriesListItem[]>>({});
   const [seriesList, setSeriesList] = useState<RevisionSeriesListItem[]>([]);
   const [selectedSeriesId, setSelectedSeriesId] = useState<number | null>(null);
-  const [selectedDetail, setSelectedDetail] = useState<(RevisionSeries & { revisions: RevisionSubmission[] }) | null>(null);
+  const [selectedDetail, setSelectedDetail] = useState<SeriesWithRevisions | null>(null);
+  const [showEdit, setShowEdit] = useState(false);
   const [rubrics, setRubrics] = useState<Rubric[]>([]);
   const [loadingList, setLoadingList] = useState(true);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -989,7 +1318,7 @@ export default function RevisionTracker({ readOnly = false }: { readOnly?: boole
     }
     try {
       const data = await revisionsApi.getSeriesDetail(id);
-      setSelectedDetail({ ...data.series, revisions: data.revisions });
+      setSelectedDetail({ ...data.series, revisions: data.revisions, tracks: data.tracks || [] });
     } catch (err) {
       console.error('Error loading series detail:', err);
     } finally {
@@ -1020,14 +1349,15 @@ export default function RevisionTracker({ readOnly = false }: { readOnly?: boole
     handleSelectSeries(data.series.id);
   };
 
-  const handleUploadRevision = async (file: File, checkType: RevisionCheckType = 'full') => {
+  const handleUploadRevision = async (file: File, checkType: RevisionCheckType = 'full', trackId: number | null = null) => {
     if (!selectedSeriesId) return;
     setUploading(true);
     setUploadError(null);
     try {
-      await revisionsApi.uploadRevision(selectedSeriesId, file, undefined, checkType);
+      await revisionsApi.uploadRevision(selectedSeriesId, file, undefined, checkType, trackId);
       await loadList();
-      await loadDetail(selectedSeriesId);
+      // Silent: keeps the chapter being viewed.
+      await loadDetail(selectedSeriesId, true);
     } catch (err) {
       setUploadError(getApiErrorMessage(err, 'Upload failed'));
     } finally {
@@ -1036,7 +1366,7 @@ export default function RevisionTracker({ readOnly = false }: { readOnly?: boole
   };
 
   const handleDeleteSeries = async (id: number) => {
-    if (!window.confirm('Delete this revision series and all its revisions?')) return;
+    if (!window.confirm('Delete this revision series and all its revisions? This cannot be undone.')) return;
     try {
       await revisionsApi.deleteSeries(id);
       if (selectedSeriesId === id) {
@@ -1122,7 +1452,7 @@ export default function RevisionTracker({ readOnly = false }: { readOnly?: boole
               readOnly={readOnly}
               onRecompare={async (revisionNumber) => {
                 await revisionsApi.compareAgain(selectedDetail.id, revisionNumber);
-                await loadDetail(selectedDetail.id);
+                await loadDetail(selectedDetail.id, true);
               }}
               onRetry={async (revisionNumber) => {
                 await revisionsApi.retryRevision(selectedDetail.id, revisionNumber);
@@ -1132,10 +1462,49 @@ export default function RevisionTracker({ readOnly = false }: { readOnly?: boole
                 await revisionsApi.buildImprovements(selectedDetail.id, revisionNumber);
                 await loadDetail(selectedDetail.id, true);
               }}
+              onDeleteRevision={async (revision, label) => {
+                if (!window.confirm(`Delete ${label} (${revision.filename})? Its marking and uploaded file are deleted; this cannot be undone.`)) return;
+                await revisionsApi.deleteRevision(selectedDetail.id, revision.revision_number);
+                await Promise.all([loadDetail(selectedDetail.id, true), loadList()]);
+              }}
+              onEdit={() => setShowEdit(true)}
+              onDeleteSeries={() => handleDeleteSeries(selectedDetail.id)}
+              onAddTrack={async (name) => {
+                const data = await revisionsApi.createTrack(selectedDetail.id, name);
+                await loadDetail(selectedDetail.id, true);
+                return data.track.id;
+              }}
+              onRenameTrack={async (trackId, name) => {
+                await revisionsApi.renameTrack(selectedDetail.id, trackId, name);
+                await loadDetail(selectedDetail.id, true);
+              }}
+              onDeleteTrack={async (track) => {
+                const drafts = selectedDetail.revisions.filter((r) => r.track_id === track.id).length;
+                const message = drafts
+                  ? `Delete the chapter "${track.name}" and its ${drafts} draft${drafts === 1 ? '' : 's'}? This cannot be undone.`
+                  : `Delete the chapter "${track.name}"?`;
+                if (!window.confirm(message)) return false;
+                await revisionsApi.deleteTrack(selectedDetail.id, track.id);
+                await Promise.all([loadDetail(selectedDetail.id, true), loadList()]);
+                return true;
+              }}
             />
           )}
         </div>
       </div>
+
+      {!readOnly && showEdit && selectedDetail && (
+        <EditSeriesModal
+          series={selectedDetail}
+          rubrics={rubrics}
+          onClose={() => setShowEdit(false)}
+          onSave={async (data) => {
+            const result = await revisionsApi.updateSeries(selectedDetail.id, data);
+            await Promise.all([loadDetail(selectedDetail.id, true), loadList()]);
+            return result;
+          }}
+        />
+      )}
 
       {!readOnly && showCreate && (
         <CreateSeriesModal

@@ -1032,6 +1032,14 @@ const initDatabase = async () => {
             PRIMARY KEY (organisation_id, addon_id)
           )
         `);
+        // Each add-on's setup answers (house style, course monitoring plan, ...)
+        const addonConfigCheck = await query(`
+          SELECT COUNT(*) as count FROM information_schema.COLUMNS
+          WHERE table_schema = DATABASE() AND table_name = 'organisation_addons' AND column_name = 'config_json'
+        `);
+        if ((addonConfigCheck.rows?.[0]?.count || addonConfigCheck?.[0]?.count || 0) === 0) {
+          await query(`ALTER TABLE organisation_addons ADD COLUMN config_json TEXT NULL`);
+        }
 
         // Background marking jobs (marking takes longer than the web proxy waits)
         await query(`
@@ -1102,6 +1110,27 @@ const initDatabase = async () => {
             console.log(`Adding ${column} column to revision_submissions table...`);
             await query(`ALTER TABLE revision_submissions ADD COLUMN ${column} ${definition}`);
           }
+        }
+
+        // Revision tracker chapters: a series can be assessed chapter by chapter, each chapter
+        // with its own drafts (track_id NULL: the whole document).
+        await query(`
+          CREATE TABLE IF NOT EXISTS revision_tracks (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            series_id INT NOT NULL,
+            name VARCHAR(160) NOT NULL,
+            position INT NOT NULL DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (series_id) REFERENCES revision_series(id) ON DELETE CASCADE
+          )
+        `);
+        const revisionTrackCheck = await query(`
+          SELECT COUNT(*) as count FROM information_schema.COLUMNS
+          WHERE table_schema = DATABASE() AND table_name = 'revision_submissions' AND column_name = 'track_id'
+        `);
+        if ((revisionTrackCheck.rows?.[0]?.count || revisionTrackCheck?.[0]?.count || 0) == 0) {
+          console.log('Adding track_id column to revision_submissions table...');
+          await query(`ALTER TABLE revision_submissions ADD COLUMN track_id INT NULL`);
         }
         
         // Check if batch_id column exists in assignments
@@ -2892,6 +2921,8 @@ const initDatabase = async () => {
             PRIMARY KEY (organisation_id, addon_id)
           )
         `);
+        // Each add-on's setup answers (house style, course monitoring plan, ...)
+        await query(`ALTER TABLE organisation_addons ADD COLUMN IF NOT EXISTS config_json TEXT NULL`);
 
         // Background marking jobs (marking takes longer than the web proxy waits)
         await query(`
@@ -2918,6 +2949,17 @@ const initDatabase = async () => {
         // Revision tracker: uploads are processed in the background ('processing' → 'completed' | 'failed')
         await query(`ALTER TABLE revision_submissions ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'completed'`);
         await query(`ALTER TABLE revision_submissions ADD COLUMN IF NOT EXISTS error_message TEXT NULL`);
+        // Revision tracker chapters (track_id NULL: the whole document)
+        await query(`
+          CREATE TABLE IF NOT EXISTS revision_tracks (
+            id SERIAL PRIMARY KEY,
+            series_id INTEGER NOT NULL REFERENCES revision_series(id) ON DELETE CASCADE,
+            name VARCHAR(160) NOT NULL,
+            position INTEGER NOT NULL DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+          )
+        `);
+        await query(`ALTER TABLE revision_submissions ADD COLUMN IF NOT EXISTS track_id INTEGER NULL`);
         
         // Check if batch_id column exists in assignments
         const batchIdCheck = await query(`

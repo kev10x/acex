@@ -2719,7 +2719,11 @@ export type ImprovementPlan =
 
 export interface RevisionSubmission {
   id: number;
+  /** Unique in the series (used in URLs); draft_number counts drafts within the chapter. */
   revision_number: number;
+  /** The chapter (track) this draft belongs to; null: the whole document. */
+  track_id?: number | null;
+  draft_number?: number;
   /** 'editing': language check only, no rubric marks (progress and total score are null). */
   check_type?: RevisionCheckType;
   /** Uploads are marked in the background: 'processing' until done, 'failed' with error_message. */
@@ -2738,10 +2742,19 @@ export interface RevisionSubmission {
   uploaded_at: string;
 }
 
+/** A chapter of a series assessed chapter by chapter, with its own drafts. */
+export interface RevisionTrack {
+  id: number;
+  name: string;
+  position: number;
+}
+
 export interface RevisionSeries {
   id: number;
   name: string;
   student_name: string;
+  /** Linked to the student's own account (they can see the series). */
+  student_linked?: boolean;
   rubric_id: number;
   rubric_name: string;
   total_points: number;
@@ -2766,6 +2779,41 @@ export interface AddonHealthResult {
   action?: boolean;
 }
 
+export interface AddonSetupQuestion {
+  id: string;
+  label: string;
+  options: { value: string; label: string }[];
+  default: string;
+}
+
+export type MonitoringLevel = 'none' | 'quiz' | 'test' | 'exam';
+
+export interface AddonSetupCourse {
+  id: number;
+  name: string;
+  code: string | null;
+  assessments: string[];
+  level: MonitoringLevel;
+  reason: string;
+}
+
+export interface AddonSetupSuggestion {
+  addon_ids: string[];
+  questions: AddonSetupQuestion[];
+  answers: Record<string, string>;
+  reasons: Record<string, string>;
+  courses?: AddonSetupCourse[];
+  courses_with_rules?: number;
+  ai: boolean;
+  ai_error: string | null;
+  level_labels: Record<MonitoringLevel, string>;
+}
+
+export interface AddonSetupInput {
+  answers: Record<string, string>;
+  courses?: { id: number; level: MonitoringLevel }[];
+}
+
 export interface MarketplaceAddon {
   id: string;
   name: string;
@@ -2774,6 +2822,10 @@ export interface MarketplaceAddon {
   requires: string[];
   required_by: string[];
   setup_note: string | null;
+  ai_use: string | null;
+  setup_questions: AddonSetupQuestion[];
+  course_plan: boolean;
+  config: { answers: Record<string, string>; summary: string | null; applied_at: string | null } | null;
   status: AddonStatus;
   installed_at: string | null;
   health: { ok: boolean; results: AddonHealthResult[] } | null;
@@ -2790,8 +2842,13 @@ export interface MarketplaceView {
 export const marketplaceAPI = {
   get: (organisationId?: number | null) =>
     api.get<MarketplaceView>('/marketplace', { params: organisationId ? { organisation_id: organisationId } : undefined }),
-  install: (addonId: string, organisationId?: number | null) =>
-    api.post<MarketplaceView & { installing: string[] }>(`/marketplace/${addonId}/install`, { organisation_id: organisationId ?? undefined }),
+  install: (addonId: string, organisationId?: number | null, setup?: AddonSetupInput) =>
+    api.post<MarketplaceView & { installing: string[] }>(`/marketplace/${addonId}/install`, { organisation_id: organisationId ?? undefined, setup }),
+  // Suggested setup answers; ai: true asks the AI, from management's description of the organisation.
+  suggest: (addonId: string, organisationId: number | null, body: { mode: 'add' | 'configure'; description?: string; ai?: boolean; current?: Record<string, string> }) =>
+    api.post<AddonSetupSuggestion>(`/marketplace/${addonId}/suggest`, { organisation_id: organisationId ?? undefined, ...body }),
+  configure: (addonId: string, organisationId: number | null, setup: AddonSetupInput) =>
+    api.post<MarketplaceView & { summary: string | null }>(`/marketplace/${addonId}/configure`, { organisation_id: organisationId ?? undefined, setup }),
   remove: (addonId: string, organisationId?: number | null) =>
     api.post<MarketplaceView & { removed: string[] }>(`/marketplace/${addonId}/remove`, { organisation_id: organisationId ?? undefined }),
   check: (organisationId?: number | null) =>
@@ -2826,12 +2883,39 @@ export const revisionsApi = {
 
   getSeriesDetail: async (id: number) => {
     const response = await api.get(`/revisions/${id}`);
-    return response.data as { series: RevisionSeries; revisions: RevisionSubmission[] };
+    return response.data as { series: RevisionSeries; tracks?: RevisionTrack[]; revisions: RevisionSubmission[] };
   },
 
-  uploadRevision: async (seriesId: number, file: File, onProgress?: (pct: number) => void, checkType: RevisionCheckType = 'full') => {
+  // Edit a series. link_student: true re-links the student's account (matched by name), false unlinks.
+  updateSeries: async (id: number, data: { name?: string; student_name?: string; rubric_id?: number; link_student?: boolean }) => {
+    const response = await api.post<{ success: boolean; series: Pick<RevisionSeries, 'id' | 'name' | 'student_name' | 'rubric_id' | 'student_linked'>; link_requested: boolean; link_found: boolean }>(`/revisions/${id}/update`, data);
+    return response.data;
+  },
+
+  // Delete one revision (its marking and file); the next draft's comparison is cleared.
+  deleteRevision: async (seriesId: number, revisionNumber: number) => {
+    const response = await api.post<{ success: boolean }>(`/revisions/${seriesId}/revisions/${revisionNumber}/delete`);
+    return response.data;
+  },
+
+  // Chapters (assessing chapter by chapter).
+  createTrack: async (seriesId: number, name: string) => {
+    const response = await api.post<{ success: boolean; track: RevisionTrack }>(`/revisions/${seriesId}/tracks`, { name });
+    return response.data;
+  },
+  renameTrack: async (seriesId: number, trackId: number, name: string) => {
+    const response = await api.post<{ success: boolean }>(`/revisions/${seriesId}/tracks/${trackId}/update`, { name });
+    return response.data;
+  },
+  deleteTrack: async (seriesId: number, trackId: number) => {
+    const response = await api.post<{ success: boolean; deleted_revisions: number }>(`/revisions/${seriesId}/tracks/${trackId}/delete`);
+    return response.data;
+  },
+
+  uploadRevision: async (seriesId: number, file: File, onProgress?: (pct: number) => void, checkType: RevisionCheckType = 'full', trackId: number | null = null) => {
     const form = new FormData();
     form.append('check_type', checkType);
+    if (trackId != null) form.append('track_id', String(trackId));
     form.append('file', file);
     const response = await api.post(`/revisions/${seriesId}/upload`, form, {
       headers: { 'Content-Type': 'multipart/form-data' },
@@ -2845,6 +2929,7 @@ export const revisionsApi = {
       status: 'processing';
       check_type: RevisionCheckType;
       revision_number: number;
+      track_id: number | null;
       revision_submission_id: number;
     };
   },
@@ -2862,7 +2947,8 @@ export const revisionsApi = {
   },
 
   deleteSeries: async (id: number) => {
-    const response = await api.delete(`/revisions/${id}`);
+    // POST: the production proxy blocks DELETE requests.
+    const response = await api.post(`/revisions/${id}/delete`);
     return response.data as { success: boolean };
   }
 };

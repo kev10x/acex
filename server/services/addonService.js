@@ -13,6 +13,7 @@
  */
 
 const { query } = require('../database/connection');
+const setup = require('./addonSetupService');
 
 const rowsOf = (result) => (Array.isArray(result) ? result : (result?.rows || []));
 const CORE_MARKER = '__core';
@@ -38,6 +39,42 @@ const checkAiKey = () => {
 const checkEnv = (name, label) => () => (process.env[name]
   ? { id: `env_${name.toLowerCase()}`, ok: true, message: `${label} is configured` }
   : { id: `env_${name.toLowerCase()}`, ok: false, message: `${label} is not configured on the server (${name}).` });
+
+// Self-healing for retired models: the models the server is set to use must still be offered by
+// the provider (checked at most every few hours; a provider that cannot be reached is not a fault).
+const MODEL_CHECK_MS = 6 * 60 * 60 * 1000;
+let modelCheck = null;
+const listProviderModels = async (provider) => {
+  const aiService = require('./aiService');
+  const client = provider === 'openai' ? aiService.openai : provider === 'anthropic' ? aiService.anthropic : null;
+  if (!client?.models?.list) return null;
+  const ids = new Set();
+  for await (const model of client.models.list(provider === 'anthropic' ? { limit: 1000 } : undefined)) ids.add(model.id);
+  return ids;
+};
+const checkModels = async () => {
+  const provider = aiProvider();
+  if (process.env.NODE_ENV === 'test' || !AI_KEYS[provider] || !process.env[AI_KEYS[provider]]) {
+    return { id: 'ai_models', ok: true, message: 'Model availability not checked' };
+  }
+  if (!modelCheck || modelCheck.provider !== provider || Date.now() - modelCheck.at > MODEL_CHECK_MS) {
+    const aiConfig = require('../config/ai-config');
+    const configured = ['large', 'small', 'fast'].map((tier) => ({ tier, model: aiConfig.getTierModel(provider, tier) }));
+    let result;
+    try {
+      const offered = await listProviderModels(provider);
+      const missing = offered ? configured.filter(({ model }) => !offered.has(model)) : [];
+      result = missing.length
+        ? { id: 'ai_models', ok: false, message: `The provider no longer offers ${missing.map((m) => m.model).join(', ')}. Ask your administrator to set ${missing.map((m) => `${provider.toUpperCase()}_MODEL_${m.tier.toUpperCase()}`).join(', ')} to a current model and restart the server.` }
+        : { id: 'ai_models', ok: true, message: 'The configured AI models are available' };
+    } catch (error) {
+      result = { id: 'ai_models', ok: true, message: 'Model availability could not be checked just now' };
+    }
+    modelCheck = { provider, at: Date.now(), result };
+  }
+  return modelCheck.result;
+};
+const AI_CHECKS = [checkAiKey, checkModels];
 
 // The database has what the add-on stores (added by the startup migrations).
 const checkColumns = (table, columns) => async () => {
@@ -66,15 +103,17 @@ const CORE_FEATURES = [
 const ADDONS = [
   {
     id: 'assessment_generator',
+    aiUse: 'AI: one call per generated assessment, plus marking of each submission.',
     name: 'Assessment Generator',
     category: 'Assessment',
     description: 'Generate and publish student assessments and practicals, with shareable links and automatic marking.',
     requires: [],
     legacyFeature: 'assessment_creation',
-    checks: [checkAiKey]
+    checks: [...AI_CHECKS]
   },
   {
     id: 'monitored_assessments',
+    aiUse: 'No AI use.',
     name: 'Monitored assessments',
     category: 'Integrity',
     description: 'Exam integrity for online assessments: full screen, tab switching, copy and paste, screenshots, warnings to students and integrity reports.',
@@ -83,6 +122,7 @@ const ADDONS = [
   },
   {
     id: 'webcam_monitoring',
+    aiUse: 'No AI use.',
     name: 'Webcam monitoring',
     category: 'Integrity',
     description: 'Webcam snapshots or video during monitored assessments, with POPIA safeguards and automatic deletion.',
@@ -111,12 +151,13 @@ const ADDONS = [
   },
   {
     id: 'revision_tracker',
+    aiUse: 'AI: marking plus a comparison for each revision (about 2 to 4 calls).',
     name: 'Revision tracker',
     category: 'Feedback',
     description: 'Mark successive drafts of the same work, see the changes between them and whether earlier feedback was addressed.',
     requires: [],
     checks: [
-      checkAiKey,
+      ...AI_CHECKS,
       checkColumns('revision_submissions', ['check_type', 'status', 'error_message']),
       // Self-healing: revisions left "processing" by an interrupted job are marked failed (they can be retried).
       async ({ organisationId }) => {
@@ -138,20 +179,22 @@ const ADDONS = [
   },
   {
     id: 'editing_check',
+    aiUse: 'AI: several calls per document, depending on its length.',
     name: 'Editing check',
     category: 'Feedback',
     description: 'Upload a revision for spelling, grammar, punctuation and referencing only, listed by chapter, with earlier issues checked off.',
     requires: ['revision_tracker'],
-    checks: [checkAiKey]
+    checks: [...AI_CHECKS]
   },
   {
     id: 'improvement_table',
+    aiUse: 'AI: one call per marked revision.',
     name: 'Improvements to be made',
     category: 'Feedback',
     description: 'A table of the changes to make in the next revision, by section, with priorities, for every marked revision.',
     requires: ['revision_tracker'],
     checks: [
-      checkAiKey,
+      ...AI_CHECKS,
       checkColumns('marking_results', ['improvement_plan']),
       async ({ organisationId }) => {
         // JSON text formatting differs by database, so match loosely and check each plan here.
@@ -176,48 +219,54 @@ const ADDONS = [
   },
   {
     id: 'thesis_comments',
+    aiUse: 'AI: several calls per thesis, depending on its length.',
     name: 'Detailed thesis comments',
     category: 'Feedback',
     description: 'Word-style comments tied to sections and pages for treatises, theses and dissertations, in the Word and PDF outputs.',
     requires: [],
-    checks: [checkAiKey, checkColumns('marking_results', ['review_comments'])]
+    checks: [...AI_CHECKS, checkColumns('marking_results', ['review_comments'])]
   },
   {
     id: 'document_chat',
+    aiUse: 'AI: one call per question.',
     name: 'Lecturer document chat',
     category: 'Feedback',
     description: 'Ask questions about a marked document and its revisions; answers quote the document and say where things are.',
     requires: [],
-    checks: [checkAiKey]
+    checks: [...AI_CHECKS]
   },
   {
     id: 'feedback_videos',
+    aiUse: 'AI: a script and narration for each video.',
     name: 'Feedback videos',
     category: 'Feedback',
     description: 'Short narrated feedback videos for students from their marked results.',
     requires: [],
     legacyFeature: 'feedback_video',
-    checks: [checkAiKey]
+    checks: [...AI_CHECKS]
   },
   {
     id: 'lesson_content',
+    aiUse: 'AI: one or more calls per lesson or course.',
     name: 'Lesson content and course builder',
     category: 'Content',
     description: 'Generate lesson materials and build whole courses with modules, lessons and quizzes.',
     requires: [],
     legacyFeature: 'content_creation',
-    checks: [checkAiKey]
+    checks: [...AI_CHECKS]
   },
   {
     id: 'presentation_studio',
+    aiUse: 'AI: one or more calls per presentation.',
     name: 'Presentation studio',
     category: 'Content',
     description: 'Generate PowerPoint presentations from topics or unit plans, with AI-designed slides.',
     requires: [],
-    checks: [checkAiKey]
+    checks: [...AI_CHECKS]
   },
   {
     id: 'video_generator',
+    aiUse: 'Video provider: charged per clip.',
     name: 'Video generator',
     category: 'Content',
     description: 'Short AI video clips from a text prompt.',
@@ -226,6 +275,7 @@ const ADDONS = [
   },
   {
     id: 'moodle_integration',
+    aiUse: 'No AI use.',
     name: 'Moodle integration',
     category: 'Integrations',
     description: 'Browse Moodle courses, push grades and import quiz questions.',
@@ -234,6 +284,7 @@ const ADDONS = [
   },
   {
     id: 'model_training',
+    aiUse: 'No AI use.',
     name: 'Model training data',
     category: 'Labs',
     description: 'Export curated marking data for training and quality improvement.',
@@ -256,7 +307,7 @@ const cache = new Map();
 const invalidate = (organisationId) => cache.delete(Number(organisationId));
 
 const loadRows = async (organisationId) => rowsOf(await query(
-  'SELECT addon_id, status, installed_by, installed_at, updated_at, health_json, checked_at FROM organisation_addons WHERE organisation_id = ?',
+  'SELECT addon_id, status, installed_by, installed_at, updated_at, health_json, checked_at, config_json FROM organisation_addons WHERE organisation_id = ?',
   [organisationId]
 ));
 
@@ -338,6 +389,37 @@ const parseHealth = (value) => {
   try { return typeof value === 'string' ? JSON.parse(value) : value; } catch (e) { return null; }
 };
 
+// What the marketplace shows of an add-on's setup: the answers and what was done.
+const publicConfig = (value) => {
+  const config = parseHealth(value);
+  return config ? { answers: config.answers || {}, summary: config.summary || null, applied_at: config.applied_at || null } : null;
+};
+
+const saveConfig = async (organisationId, addonId, config) => {
+  await query('UPDATE organisation_addons SET config_json = ? WHERE organisation_id = ? AND addon_id = ?',
+    [JSON.stringify(config), organisationId, addonId]);
+};
+
+/** The add-on's stored config (answers, course plan) for one organisation, or null. */
+const loadConfig = async (organisationId, addonId) => {
+  const row = (await loadRows(organisationId)).find((r) => r.addon_id === addonId);
+  return parseHealth(row?.config_json);
+};
+
+/** Store an add-on's answers (recommended defaults for anything missing) before applying them. */
+const configFromSetup = (addonId, input = {}) => ({
+  answers: setup.normaliseAnswers(addonId, input?.answers),
+  ...(setup.hasCoursePlan(addonId) ? { courses: setup.normaliseCourses(input?.courses) } : {})
+});
+
+/** Apply a stored config; records what was done (the course plan is used once, then dropped). */
+const applyConfig = async (organisationId, addonId, config) => {
+  const summary = await setup.applySetup({ organisationId, addonId, config });
+  const stored = { answers: config.answers, summary, applied_at: new Date().toISOString() };
+  await saveConfig(organisationId, addonId, stored);
+  return summary;
+};
+
 /** The marketplace view for an organisation. */
 const describeOrganisation = async (organisationId) => {
   const rows = new Map((await loadRows(organisationId)).map((r) => [r.addon_id, r]));
@@ -354,6 +436,10 @@ const describeOrganisation = async (organisationId) => {
         requires: addon.requires,
         required_by: ADDONS.filter((other) => other.requires.includes(addon.id)).map((other) => other.id),
         setup_note: addon.setupNote || null,
+        ai_use: addon.aiUse || null,
+        setup_questions: setup.questionsOf(addon.id),
+        course_plan: setup.hasCoursePlan(addon.id),
+        config: status === 'available' ? null : publicConfig(row?.config_json),
         status,
         installed_at: row && status !== 'available' ? row.installed_at : null,
         health: status === 'available' ? null : parseHealth(row?.health_json),
@@ -437,7 +523,7 @@ const runningSetups = new Map();
  * Add an add-on (and what it needs). Returns the ids being set up; setup and the first health
  * checks run in the background (status 'installing' → 'active' | 'needs_attention' | 'failed').
  */
-const installAddon = async ({ organisationId, addonId, userId }) => {
+const installAddon = async ({ organisationId, addonId, userId, setup: setupInput = null }) => {
   if (!ADDON_BY_ID.has(addonId)) {
     const error = new Error('Unknown add-on');
     error.status = 404;
@@ -445,13 +531,17 @@ const installAddon = async ({ organisationId, addonId, userId }) => {
   }
   await recordLegacyOrganisation(organisationId);
   const ids = withRequirements(addonId, await installedIds(organisationId));
-  for (const id of ids) await upsertRow(organisationId, id, 'installing', userId);
+  for (const id of ids) {
+    await upsertRow(organisationId, id, 'installing', userId);
+    if (setup.hasSetup(id)) await saveConfig(organisationId, id, configFromSetup(id, setupInput));
+  }
 
   const job = (async () => {
     for (const id of ids) {
       try {
         const addon = ADDON_BY_ID.get(id);
         if (addon.setup) await addon.setup({ organisationId, userId });
+        if (setup.hasSetup(id)) await applyConfig(organisationId, id, (await loadConfig(organisationId, id)) || configFromSetup(id));
         const health = await runChecks(organisationId, id);
         await upsertRow(organisationId, id, statusFromHealth(health));
       } catch (error) {
@@ -464,6 +554,37 @@ const installAddon = async ({ organisationId, addonId, userId }) => {
   })().finally(() => runningSetups.delete(`${organisationId}:${addonId}`));
   runningSetups.set(`${organisationId}:${addonId}`, job);
   return ids;
+};
+
+/** Change an added add-on's setup answers and apply them now. Returns the summary. */
+const configureAddon = async ({ organisationId, addonId, setup: setupInput }) => {
+  if (!ADDON_BY_ID.has(addonId) || !setup.hasSetup(addonId)) {
+    const error = new Error('This add-on has no settings');
+    error.status = 404;
+    throw error;
+  }
+  const row = (await loadRows(organisationId)).find((r) => r.addon_id === addonId);
+  if (!row || !USABLE.has(row.status)) {
+    const error = new Error('Add this add-on first.');
+    error.status = 409;
+    throw error;
+  }
+  return applyConfig(organisationId, addonId, configFromSetup(addonId, setupInput));
+};
+
+/**
+ * The organisation's house style for the editing check and thesis comments (from either add-on's
+ * setup), as prompt instructions; null when none is set (the AI then follows the document).
+ */
+const houseStyleFor = async (organisationId) => {
+  if (organisationId == null) return null;
+  try {
+    const rows = (await loadRows(organisationId)).filter((r) => USABLE.has(r.status) && ['editing_check', 'thesis_comments'].includes(r.addon_id));
+    const config = rows.map((r) => parseHealth(r.config_json)).find((c) => c?.answers);
+    return setup.houseStyleInstructions(config?.answers);
+  } catch (error) {
+    return null;
+  }
 };
 
 /** Remove an add-on and the add-ons that depend on it. Returns the removed ids. */
@@ -517,12 +638,16 @@ module.exports = {
   addonMissingError,
   describeOrganisation,
   installAddon,
+  configureAddon,
+  houseStyleFor,
   removeAddon,
   checkOrganisation,
   recordLegacyOrganisation,
   initialiseNewOrganisation,
   withRequirements,
   withDependents,
+  // The add-ons adding `addonId` would set up (it and its requirements not yet added).
+  pendingAddonIds: async (organisationId, addonId) => withRequirements(addonId, await installedIds(organisationId)),
   startHealthChecks,
   invalidate,
   // Tests
