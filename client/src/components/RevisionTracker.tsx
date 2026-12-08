@@ -12,6 +12,8 @@ import {
   X,
   XCircle
 } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
+import { hasAddon } from '../utils/addons';
 import ReviewCommentsPanel from './ReviewCommentsPanel';
 import { EditingComparisonPanel, EditingIssuesPanel } from './EditingIssuesPanel';
 import ImprovementsTable from './ImprovementsTable';
@@ -387,6 +389,7 @@ function RevisionCard({
   onRecompare?: () => Promise<void>;
   onBuildImprovements?: () => Promise<void>;
 }) {
+  const { user } = useAuth();
   // Revision 2+ can always be compared again by staff, also when the comparison failed outright.
   const canCompare = revision.revision_number > 1 && Boolean(onRecompare);
   // An editing check has language issues only: no rubric scores, progress or criterion comparison.
@@ -400,7 +403,7 @@ function RevisionCard({
     ? ['editing', ...(revision.comparison || canCompare ? ['comparison'] : [])]
     : [
       'scores',
-      'improvements',
+      ...(hasAddon(user, 'improvement_table') ? ['improvements'] : []),
       'feedback',
       ...(hasComments ? ['comments'] : []),
       ...(fullComparison || canCompare ? ['comparison'] : []),
@@ -543,6 +546,7 @@ function SeriesDetail({
   onRetry: (revisionNumber: number) => Promise<void>;
   onBuildImprovements: (revisionNumber: number) => Promise<void>;
 }) {
+  const { user } = useAuth();
   const fileRef = useRef<HTMLInputElement>(null);
   const [expandedRevisions, setExpandedRevisions] = useState<Set<number>>(new Set());
 
@@ -602,7 +606,7 @@ function SeriesDetail({
           {([
             ['full', 'Full marking', 'Marks against the rubric and compares with the previous marking'],
             ['editing', 'Editing check only', 'Spelling, grammar, punctuation and referencing, listed by chapter; no marks']
-          ] as const).map(([value, label, hint]) => (
+          ] as const).filter(([value]) => value === 'full' || hasAddon(user, 'editing_check')).map(([value, label, hint]) => (
             <label
               key={value}
               className={`flex min-w-[14rem] flex-1 cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 ${checkType === value ? 'border-primary-500 bg-primary-50' : 'border-gray-200 hover:bg-gray-50'}`}
@@ -694,7 +698,7 @@ function SeriesDetail({
           ))
         )}
       </div>
-      {!readOnly && series.revisions.some((r) => !r.status || r.status === 'completed') && <RevisionChat series={series} />}
+      {!readOnly && hasAddon(user, 'document_chat') && series.revisions.some((r) => !r.status || r.status === 'completed') && <RevisionChat series={series} />}
     </div>
   );
 }

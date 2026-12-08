@@ -14,6 +14,12 @@ const express = require('express');
 const crypto = require('crypto');
 const { query } = require('../database/connection');
 const { requireAuth } = require('../middleware/auth');
+const addonService = require('../services/addonService');
+
+// Switching monitoring (or webcam) ON needs the organisation's add-on; switching it off never does.
+const addonBlocks = async (user, organisationId, addonId) =>
+  user?.is_super_admin !== true && !(await addonService.isAddonActive(organisationId, addonId));
+const addonError = (name) => `"${name}" is not added for your organisation. Management can add it in the Add-on Marketplace.`;
 const integrity = require('../services/assessmentIntegrityService');
 const coursePolicy = require('../services/courseIntegrityPolicyService');
 const { userCanUseCourse } = require('../services/courseScopeService');
@@ -638,6 +644,9 @@ const createAttemptsRouter = ({ createSubmission }) => {
       integrity.normalizeSettings(req.body?.settings),
       await webcam.getOrganisationPolicy(policyOrganisationOf(pub))
     );
+    if (settings && await addonBlocks(req.user, req.user.organisation_id, 'monitored_assessments')) {
+      return res.status(403).json({ error: addonError('Monitored assessments'), addon: 'monitored_assessments' });
+    }
     const policy = await coursePolicy.getCoursePolicy(pub.course_id);
     if (!settings && policy?.required) {
       const course = firstRow(await query('SELECT name FROM courses WHERE id = $1', [pub.course_id]));
@@ -724,6 +733,9 @@ const createAttemptsRouter = ({ createSubmission }) => {
   });
 
   router.put('/course-rules/:courseId', requireAuth, requireManagement, async (req, res) => {
+    if (await addonBlocks(req.user, req.user.organisation_id, 'monitored_assessments')) {
+      return res.status(403).json({ error: addonError('Monitored assessments'), addon: 'monitored_assessments' });
+    }
     try {
       const course = await loadOrgCourse(req.user, Number(req.params.courseId));
       if (!inUserOrganisation(req.user, course)) return res.status(404).json({ error: 'Course not found' });
@@ -876,6 +888,9 @@ const createAttemptsRouter = ({ createSubmission }) => {
       if (target.status) return res.status(target.status).json({ error: 'Organisation not found' });
       if (target.organisationId == null) {
         return res.status(400).json({ error: 'Your account is not linked to an organisation.' });
+      }
+      if (req.body?.allowed === true && await addonBlocks(req.user, target.organisationId, 'webcam_monitoring')) {
+        return res.status(403).json({ error: addonError('Webcam monitoring'), addon: 'webcam_monitoring' });
       }
       const result = webcam.buildPolicy(req.body, req.user);
       if (result.error) return res.status(400).json({ error: result.error, missing: result.missing });

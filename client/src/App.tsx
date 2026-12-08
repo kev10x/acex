@@ -13,6 +13,7 @@ import {
   Layers,
   LogOut,
   Presentation,
+  Puzzle,
   Shield,
   ShieldCheck,
   Sparkles,
@@ -23,6 +24,7 @@ import {
   Users,
   Wand2
 } from 'lucide-react';
+import { TAB_ADDONS, hasAddon } from './utils/addons';
 import LoginForm from './components/LoginForm';
 import RegisterForm from './components/RegisterForm';
 import VerifyEmail from './components/VerifyEmail';
@@ -64,6 +66,7 @@ const PrivacyConsentModal = lazy(() => import('./components/PrivacyConsentModal'
 const Cohorts = lazy(() => import('./components/Cohorts'));
 const RevisionTracker = lazy(() => import('./components/RevisionTracker'));
 const IntegrityReports = lazy(() => import('./components/IntegrityReports'));
+const AddonMarketplace = lazy(() => import('./components/AddonMarketplace'));
 
 type ToolContext = 'marking' | 'content' | 'labs' | 'admin' | null;
 
@@ -110,13 +113,14 @@ type TabType =
   | 'courses'
   | 'course-builder'
   | 'cohorts'
-  | 'admin';
+  | 'admin'
+  | 'marketplace';
 type AppRole = 'management' | 'lecturer' | 'student';
 type WorkspaceType = 'marking' | 'student' | 'labs' | 'admin';
 type IconType = typeof BarChart3;
 
 const ROLE_TAB_ACCESS: Record<AppRole, TabType[]> = {
-  management: ['upload', 'rubrics', 'generator', 'marking', 'manual-marking', 'results', 'revision-tracking', 'integrity', 'mcq', 'batches', 'training', 'slide-gen', 'video-gen', 'assessments', 'practicals', 'content', 'modules', 'courses', 'course-builder', 'cohorts', 'moodle', 'admin'],
+  management: ['upload', 'rubrics', 'generator', 'marking', 'manual-marking', 'results', 'revision-tracking', 'integrity', 'mcq', 'batches', 'training', 'slide-gen', 'video-gen', 'assessments', 'practicals', 'content', 'modules', 'courses', 'course-builder', 'cohorts', 'moodle', 'admin', 'marketplace'],
   lecturer: ['upload', 'rubrics', 'generator', 'marking', 'manual-marking', 'results', 'revision-tracking', 'integrity', 'mcq', 'batches', 'training', 'slide-gen', 'video-gen', 'assessments', 'practicals', 'content', 'modules', 'courses', 'course-builder', 'cohorts', 'moodle'],
   student: ['modules', 'mcq', 'results', 'courses', 'revision-tracking']
 };
@@ -233,6 +237,11 @@ const TAB_META: Record<TabType, { label: string; description: string; icon: Icon
     label: 'Admin Dashboard',
     description: 'Manage organisations, approvals, permissions, and system health.',
     icon: Shield
+  },
+  marketplace: {
+    label: 'Add-on Marketplace',
+    description: 'Choose the features your organisation uses on top of the basic setup.',
+    icon: Puzzle
   }
 };
 
@@ -318,6 +327,7 @@ function WorkspaceShell({
       {activeTab === 'cohorts' && canAccessTab('cohorts') && <Cohorts />}
       {activeTab === 'moodle' && canAccessTab('moodle') && <MoodleIntegration />}
       {activeTab === 'admin' && normalizedRole === 'management' && <AdminDashboard />}
+      {activeTab === 'marketplace' && normalizedRole === 'management' && <AddonMarketplace />}
     </Suspense>
     </ErrorBoundary>
   );
@@ -371,6 +381,12 @@ function AppContent() {
   const canAccessTab = (tab: TabType) => ROLE_TAB_ACCESS[normalizedRole].includes(tab);
   const allowAssessmentCreation = user?.features?.assessment_creation !== false;
   const allowContentCreation = user?.features?.content_creation !== false;
+  // Tabs whose marketplace add-on the organisation has not added are hidden.
+  const addonAllows = (tab: TabType) => {
+    if (tab === 'practicals') return hasAddon(user, 'assessment_generator') || hasAddon(user, 'lesson_content');
+    const addon = TAB_ADDONS[tab];
+    return !addon || hasAddon(user, addon);
+  };
   const allowPracticalCreation = allowAssessmentCreation || allowContentCreation;
 
   useEffect(() => {
@@ -384,7 +400,8 @@ function AppContent() {
   }, []);
 
   const workspaceTabs = useMemo<Record<WorkspaceType, TabType[]>>(
-    () => ({
+    () => {
+      const tabs: Record<WorkspaceType, TabType[]> = {
       marking:
         normalizedRole === 'student'
           ? []
@@ -407,9 +424,13 @@ function AppContent() {
         normalizedRole === 'student'
           ? []
           : (['mcq', 'training', 'slide-gen', 'video-gen'] as TabType[]).filter((tab) => ROLE_TAB_ACCESS[normalizedRole].includes(tab)),
-      admin: normalizedRole === 'management' ? (['admin'] as TabType[]) : []
-    }),
-    [allowAssessmentCreation, allowContentCreation, allowPracticalCreation, normalizedRole]
+      admin: normalizedRole === 'management' ? (['admin', 'marketplace'] as TabType[]) : []
+      };
+      (Object.keys(tabs) as WorkspaceType[]).forEach((workspace) => { tabs[workspace] = tabs[workspace].filter(addonAllows); });
+      return tabs;
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [allowAssessmentCreation, allowContentCreation, allowPracticalCreation, normalizedRole, user?.addons]
   );
 
   const availableWorkspaces = useMemo(() => {

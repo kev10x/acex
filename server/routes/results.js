@@ -17,6 +17,7 @@ const { annotatePdfWithIssues, buildReviewIssues, findPhrasePages, reviewAnchorP
 const { buildHeuristicAnchorsMap, buildIssuesWithAnchors } = require('../services/annotationAnchorService');
 const { normalizeEditedComments } = require('../services/reviewCommentsService');
 const { answerDocumentQuestion } = require('../services/documentChatService');
+const addonService = require('../services/addonService');
 
 const router = express.Router();
 const SUPER_ADMIN_EMAIL = (process.env.SUPER_ADMIN_EMAIL || 'kkativu@gmail.com').trim().toLowerCase();
@@ -1885,6 +1886,7 @@ router.get('/analytics/common-issues', requireAuth, async (req, res) => {
  */
 router.post('/:id/document-chat', requireAuth, requireRoles(['lecturer', 'management']), async (req, res) => {
   try {
+    if (!(await addonService.addonAllowed(req.user, 'document_chat'))) return res.status(403).json(addonService.addonMissingError('document_chat'));
     const row = rowsOf(await query(
       `SELECT mr.*, a.filename, a.extracted_text, r.name AS rubric_name, r.total_points AS max_points,
               mm.custom_feedback, mm.override_total_score

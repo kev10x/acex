@@ -16,6 +16,7 @@ import { ReviewMode, filterResultsByReviewMode, summarizeReviewQueue } from './r
 import StatePanel from './feedback/StatePanel';
 import { DEFAULT_MARKING_LEVEL, EDUCATION_LEVEL_OPTIONS, normalizeEducationLevelValue } from '../constants/educationLevels';
 import FeedbackChatWidget from './FeedbackChatWidget';
+import { hasAddon } from '../utils/addons';
 import ReviewCommentsPanel from './ReviewCommentsPanel';
 import EditableFeedback from './EditableFeedback';
 import DocumentChatWidget from './DocumentChatWidget';
@@ -2259,7 +2260,7 @@ const ResultsDashboard: React.FC = () => {
       )}
 
       {/* Floating feedback chat widget — persists regardless of scroll position */}
-      {canModerate ? (
+      {canModerate && hasAddon(user, 'document_chat') ? (
         selectedResult && (
           <DocumentChatWidget
             contextKey={`result-${selectedResult.id}`}

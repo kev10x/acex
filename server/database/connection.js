@@ -1018,6 +1018,21 @@ const initDatabase = async () => {
           await query(`ALTER TABLE marking_results ADD COLUMN language_errors JSON`);
         }
 
+        // Add-on marketplace: which add-ons each organisation has, their status and health
+        await query(`
+          CREATE TABLE IF NOT EXISTS organisation_addons (
+            organisation_id INT NOT NULL,
+            addon_id VARCHAR(64) NOT NULL,
+            status VARCHAR(20) NOT NULL DEFAULT 'active',
+            installed_by INT NULL,
+            installed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            health_json TEXT NULL,
+            checked_at TIMESTAMP NULL,
+            PRIMARY KEY (organisation_id, addon_id)
+          )
+        `);
+
         // Background marking jobs (marking takes longer than the web proxy waits)
         await query(`
           CREATE TABLE IF NOT EXISTS marking_jobs (
@@ -2862,6 +2877,21 @@ const initDatabase = async () => {
         if ((languageErrorsCheck.rows?.[0]?.count || languageErrorsCheck?.[0]?.count || 0) === 0) {
           await query(`ALTER TABLE marking_results ADD COLUMN language_errors JSONB`);
         }
+
+        // Add-on marketplace: which add-ons each organisation has, their status and health
+        await query(`
+          CREATE TABLE IF NOT EXISTS organisation_addons (
+            organisation_id INTEGER NOT NULL,
+            addon_id VARCHAR(64) NOT NULL,
+            status VARCHAR(20) NOT NULL DEFAULT 'active',
+            installed_by INTEGER NULL,
+            installed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            health_json TEXT NULL,
+            checked_at TIMESTAMP NULL,
+            PRIMARY KEY (organisation_id, addon_id)
+          )
+        `);
 
         // Background marking jobs (marking takes longer than the web proxy waits)
         await query(`

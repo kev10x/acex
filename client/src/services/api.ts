@@ -2755,6 +2755,49 @@ export interface RevisionSeriesListItem extends RevisionSeries {
   last_uploaded: string | null;
 }
 
+// Add-on marketplace (organisation level; management, or the super admin for any organisation).
+export type AddonStatus = 'available' | 'installing' | 'active' | 'needs_attention' | 'failed';
+
+export interface AddonHealthResult {
+  id: string;
+  ok: boolean;
+  message: string;
+  fixed?: boolean;
+  action?: boolean;
+}
+
+export interface MarketplaceAddon {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  requires: string[];
+  required_by: string[];
+  setup_note: string | null;
+  status: AddonStatus;
+  installed_at: string | null;
+  health: { ok: boolean; results: AddonHealthResult[] } | null;
+  checked_at: string | null;
+}
+
+export interface MarketplaceView {
+  organisation_id: number | null;
+  organisations?: { id: number; name: string }[];
+  core: { id: string; name: string; description: string }[];
+  addons: MarketplaceAddon[] | null;
+}
+
+export const marketplaceAPI = {
+  get: (organisationId?: number | null) =>
+    api.get<MarketplaceView>('/marketplace', { params: organisationId ? { organisation_id: organisationId } : undefined }),
+  install: (addonId: string, organisationId?: number | null) =>
+    api.post<MarketplaceView & { installing: string[] }>(`/marketplace/${addonId}/install`, { organisation_id: organisationId ?? undefined }),
+  remove: (addonId: string, organisationId?: number | null) =>
+    api.post<MarketplaceView & { removed: string[] }>(`/marketplace/${addonId}/remove`, { organisation_id: organisationId ?? undefined }),
+  check: (organisationId?: number | null) =>
+    api.post<MarketplaceView>('/marketplace/check', { organisation_id: organisationId ?? undefined })
+};
+
 export const revisionsApi = {
   // Compare a revision with the previous one again (e.g. after a failed comparison).
   compareAgain: async (seriesId: number, revisionNumber: number) => {

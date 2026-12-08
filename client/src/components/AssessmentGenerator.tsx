@@ -4,6 +4,8 @@ import type { AxiosResponse } from 'axios';
 import { Sparkles, Loader2, Download, FileText, BookOpen, Clock, Target, Link2, Upload, X, Trash2, History, ShieldCheck } from 'lucide-react';
 import { CourseFilterSelect, CourseAssignSelect, CourseGroupHeading, CourseFilter, useCourses, filterByCourse, sortByCourse, courseLabel } from './CourseLibraryControls';
 import { assessmentsAPI, rubricsAPI, modulesAPI, contentAPI, GeneratedAssessment, AssessmentHistoryItem as ApiAssessmentHistoryItem, LearningModule, GenerationTrace, IntegritySettings, IntegritySettingsInput, CourseIntegrityPolicy, integrityAPI } from '../services/api';
+import { useAuth } from '../contexts/AuthContext';
+import { hasAddon } from '../utils/addons';
 import PublishedMonitoringDialog, { studentTakeLink } from './PublishedMonitoringDialog';
 import { PRESET_LABELS } from '../utils/integrityText';
 import { EDUCATION_LEVEL_OPTIONS, normalizeEducationLevelValue } from '../constants/educationLevels';
@@ -31,6 +33,9 @@ const stripOptionPrefix = (option: string, optionIndex: number) => {
 };
 
 const AssessmentGenerator: React.FC = () => {
+  const { user } = useAuth();
+  // Exam-integrity controls only where the organisation has the Monitored assessments add-on.
+  const canMonitor = hasAddon(user, 'monitored_assessments');
   const [useCustomTopics, setUseCustomTopics] = useState(false);
   const [customTopicsText, setCustomTopicsText] = useState('');
   const [customTopicsFile, setCustomTopicsFile] = useState<File | null>(null);
@@ -669,6 +674,7 @@ const AssessmentGenerator: React.FC = () => {
                     >
                       Copy link
                     </button>
+                    {canMonitor && (
                     <button
                       type="button"
                       onClick={() => setMonitoringItemId(item.id)}
@@ -678,6 +684,7 @@ const AssessmentGenerator: React.FC = () => {
                       <ShieldCheck className="w-3 h-3" />
                       Monitoring
                     </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => handleDeletePublished(item.id, item.title)}
@@ -1216,6 +1223,7 @@ const AssessmentGenerator: React.FC = () => {
                         <option value="none">No course</option>
                       </select>
                     </div>
+                    {canMonitor && (
                     <div className="flex-1 min-w-[180px]">
                       <label className="block text-xs font-semibold text-gray-700 mb-1">Exam integrity</label>
                       <select
@@ -1236,6 +1244,7 @@ const AssessmentGenerator: React.FC = () => {
                           : 'Course default: not monitored unless the course has a rule'}
                       </p>
                     </div>
+                    )}
                     <div className="flex-1 min-w-[220px]">
                       <label className="block text-xs font-semibold text-gray-700 mb-1">Create new module folder</label>
                       <input

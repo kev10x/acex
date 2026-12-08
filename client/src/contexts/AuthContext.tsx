@@ -28,6 +28,8 @@ interface User {
   is_approved?: boolean;
   is_super_admin?: boolean;
   features?: UserFeatures;
+  /** The organisation's active marketplace add-ons; null or missing means everything is available. */
+  addons?: string[] | null;
   impersonation?: {
     active: boolean;
     impersonated_by: number;
@@ -56,6 +58,8 @@ interface AuthContextType {
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   impersonateUser: (userId: number) => Promise<void>;
   stopImpersonation: () => Promise<void>;
+  /** Reload the signed-in user (e.g. after add-ons change, so menus update). */
+  refreshUser: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -179,6 +183,13 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     localStorage.setItem('user', JSON.stringify(updatedUser));
   };
 
+  const refreshUser = async () => {
+    if (!token) return;
+    const refreshed = await authAPI.getCurrentUser(token);
+    setUser(refreshed);
+    localStorage.setItem('user', JSON.stringify(refreshed));
+  };
+
   const changePassword = async (currentPassword: string, newPassword: string) => {
     if (!token) throw new Error('Not authenticated');
     await authAPI.changePassword(token, currentPassword, newPassword);
@@ -238,7 +249,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       updateProfile,
       changePassword,
       impersonateUser,
-      stopImpersonation
+      stopImpersonation,
+      refreshUser
     }}>
       {children}
     </AuthContext.Provider>
