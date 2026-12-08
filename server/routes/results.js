@@ -19,6 +19,8 @@ const { normalizeEditedComments } = require('../services/reviewCommentsService')
 const { answerDocumentQuestion } = require('../services/documentChatService');
 const addonService = require('../services/addonService');
 const { sendDocumentPreview } = require('../services/documentPreviewService');
+// Author of annotations and comments: the lecturer's reviewer name.
+const { reviewerNameFor } = require('../services/reviewerService');
 
 const router = express.Router();
 const SUPER_ADMIN_EMAIL = (process.env.SUPER_ADMIN_EMAIL || 'kkativu@gmail.com').trim().toLowerCase();
@@ -478,7 +480,7 @@ router.put('/:id/comments', requireAuth, requireRoles(['lecturer', 'management']
       const commentedPath = row.file_path.replace(/\.docx$/i, '.marked-comments.docx');
       if (fs.existsSync(commentedPath)) {
         try {
-          await addCommentsToDocx(row.file_path, commentedPath, updated);
+          await addCommentsToDocx(row.file_path, commentedPath, updated, { author: await reviewerNameFor(req.user.id) });
           outputs.commented_docx = 'updated';
         } catch (error) {
           fs.rmSync(commentedPath, { force: true });
@@ -492,7 +494,7 @@ router.put('/:id/comments', requireAuth, requireRoles(['lecturer', 'management']
         try {
           const anchors = buildHeuristicAnchorsMap(row.extracted_text || '', updated);
           const issues = [...buildIssuesWithAnchors(updated, anchors), ...buildReviewIssues(reviewComments)];
-          await annotatePdfWithIssues(row.file_path, annotatedPath, issues);
+          await annotatePdfWithIssues(row.file_path, annotatedPath, issues, { author: await reviewerNameFor(req.user.id) });
           outputs.annotated_pdf = 'updated';
         } catch (error) {
           console.warn('Annotated PDF rebuild failed after comment edit:', error.message);
@@ -1342,26 +1344,38 @@ router.get('/annotated-pdf/:resultId', requireAuth, async (req, res) => {
       SELECT
         mr.*,
         a.filename,
-        a.file_path
+        a.file_path,
+        a.extracted_text
       FROM marking_results mr
       JOIN assignments a ON mr.assignment_id = a.id
       WHERE mr.id = ? AND mr.user_id = ?
     `, [resultId, req.user.id]);
 
-    if (result.rows.length === 0) {
+    if (rowsOf(result).length === 0) {
       return res.status(404).json({ error: 'Marking result not found' });
     }
 
-    const markingResult = result.rows[0];
+    const markingResult = rowsOf(result)[0];
     const originalPath = markingResult.file_path;
-    
-    // Check if annotated PDF exists
-    const annotatedPath = originalPath.replace(/\.pdf$/i, '.annotated.pdf');
-    
+    const annotatedPath = String(originalPath || '').replace(/\.pdf$/i, '.annotated.pdf');
+
+    // Built on request from the current marking and comments, signed with the reviewer name;
+    // a copy saved earlier is used only if that fails.
+    if (originalPath && /\.pdf$/i.test(markingResult.filename || originalPath) && fs.existsSync(originalPath)) {
+      try {
+        const marking = mapResultRow(markingResult);
+        const anchors = buildHeuristicAnchorsMap(markingResult.extracted_text || '', marking);
+        const issues = [...buildIssuesWithAnchors(marking, anchors), ...buildReviewIssues(marking.review_comments)];
+        await annotatePdfWithIssues(originalPath, annotatedPath, issues, { author: await reviewerNameFor(req.user.id) });
+      } catch (annotateError) {
+        console.error('On-demand PDF annotation failed:', annotateError);
+      }
+    }
+
     if (!fs.existsSync(annotatedPath)) {
-      return res.status(404).json({ 
+      return res.status(404).json({
         error: 'Annotated PDF not found',
-        message: 'The annotated PDF file does not exist. This may occur if annotation was not selected or failed during marking.'
+        message: 'An annotated PDF could not be made for this result (annotation is available for PDF submissions).'
       });
     }
 
@@ -1477,12 +1491,14 @@ router.get('/commented-docx/:resultId', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'Commented Word output is only available for DOCX assignments' });
     }
 
+    // Built on request from the current marking and comments, signed with the reviewer name;
+    // a copy saved earlier is used only if that fails.
     const commentedPath = markingResult.file_path.replace(/\.docx$/i, '.marked-comments.docx');
-    if (!fs.existsSync(commentedPath)) {
-      try {
-        await addCommentsToDocx(markingResult.file_path, commentedPath, mapResultRow(markingResult));
-      } catch (commentError) {
-        console.error('On-demand commented DOCX generation failed:', commentError);
+    try {
+      await addCommentsToDocx(markingResult.file_path, commentedPath, mapResultRow(markingResult), { author: await reviewerNameFor(req.user.id) });
+    } catch (commentError) {
+      console.error('On-demand commented DOCX generation failed:', commentError);
+      if (!fs.existsSync(commentedPath)) {
         return res.status(404).json({
           error: 'Commented Word document not found',
           message: 'The commented Word document does not exist and could not be generated from this result.'

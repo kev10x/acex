@@ -1,5 +1,18 @@
 const fs = require('fs');
-const { PDFDocument, rgb, PDFName, PDFDict, PDFArray, PDFString, PDFNumber } = require('pdf-lib');
+const {
+  PDFDocument, PDFName, PDFArray, PDFHexString, PDFNumber, PDFString,
+  pushGraphicsState, popGraphicsState, setGraphicsState, setFillingRgbColor, rectangle, fill
+} = require('pdf-lib');
+
+/*
+ * PDF annotation: comments become real PDF annotations that any viewer shows and that can be
+ * replied to, moved or deleted, like comments made in Acrobat:
+ * - a comment whose words are found in the document is a highlight over those words (across
+ *   lines if needed) carrying the comment, the reviewer as author and a label as subject;
+ * - a comment that refers to no particular words (e.g. overall feedback on a criterion) is a
+ *   sticky note in the right margin, from the first page on.
+ * Nothing is drawn into the page content, so the original document is unchanged underneath.
+ */
 
 async function getPdfJs() {
   const mod = await import('pdfjs-dist/legacy/build/pdf.mjs');
@@ -17,60 +30,6 @@ function phrasePattern(phrase) {
     .join('\\s*');
 }
 
-async function extractAnchorsWithPositions(pdfPath, anchorPhrases, maxMatchesPerPhrase = 3) {
-  const pdfjsLib = await getPdfJs();
-  const pdfData = new Uint8Array(fs.readFileSync(pdfPath));
-  const loadingTask = pdfjsLib.getDocument({ data: pdfData, useSystemFonts: true });
-  const pdf = await loadingTask.promise;
-
-  const results = [];
-
-  for (let pageIndex = 1; pageIndex <= pdf.numPages; pageIndex++) {
-    const page = await pdf.getPage(pageIndex);
-    const textContent = await page.getTextContent();
-    const items = textContent.items.map((it) => ({
-      str: it.str,
-      transform: it.transform,
-      width: it.width,
-      height: it.height
-    }));
-    // Items joined with spaces; phrases are matched token by token so they may span lines.
-    const itemStarts = [];
-    let joined = '';
-    for (const item of items) {
-      itemStarts.push(joined.length);
-      joined += `${item.str} `;
-    }
-
-    for (const phrase of anchorPhrases) {
-      if (!phrase || phrase.length < 8) continue;
-      const pattern = phrasePattern(phrase);
-      if (!pattern) continue;
-
-      const regex = new RegExp(pattern, 'gi');
-      let foundCount = 0;
-      let match;
-      while (foundCount < maxMatchesPerPhrase && (match = regex.exec(joined)) !== null) {
-        const idx = match.index;
-        foundCount++;
-
-        let itemIdx = 0;
-        while (itemIdx + 1 < itemStarts.length && itemStarts[itemIdx + 1] <= idx) itemIdx++;
-
-        const item = items[itemIdx];
-        if (!item) continue;
-
-        const [, , , , x, y] = item.transform;
-        const w = item.width || Math.max(phrase.length * 3, 50);
-        const h = item.height || 12;
-        results.push({ pageIndex: pageIndex - 1, phrase, x, y, w, h });
-      }
-    }
-  }
-
-  return results;
-}
-
 function clamp(value, min, max) {
   return Math.min(Math.max(value, min), max);
 }
@@ -82,181 +41,250 @@ function normalizePhrase(value) {
     .trim();
 }
 
-function getHighlightRect(pos, pageWidth, pageHeight) {
-  const rectWidth = Math.min(Math.max((pos.w || 0) + 60, 70), pageWidth * 0.9);
-  const rectHeight = Math.max((pos.h || 0) + 6, 14);
-  const x = clamp(pos.x || 10, 10, pageWidth - rectWidth - 10);
-  const y = pageHeight - clamp((pos.y || 0) + (pos.h || 0), rectHeight + 10, pageHeight - 10);
-  return { x, y, width: rectWidth, height: rectHeight };
-}
-
-function avoidAnnotationOverlap(candidate, occupied, pageWidth, pageHeight) {
-  const stepY = 26;
-  const stepX = 30;
-  let { x, y } = candidate;
-
-  for (let i = 0; i < 18; i++) {
-    const conflict = occupied.some((point) => Math.abs(point.x - x) < 26 && Math.abs(point.y - y) < 22);
-    if (!conflict) {
-      occupied.push({ x, y });
-      return { x, y };
-    }
-
-    y -= stepY;
-    if (y < 24) {
-      y = clamp(candidate.y + stepY, 24, pageHeight - 24);
-      x = clamp(x - stepX, 12, pageWidth - 24);
-    }
-  }
-
-  occupied.push({ x, y });
-  return { x, y };
-}
-
-async function annotatePdfWithIssues(inputPath, outputPath, issues) {
-  console.log(`Annotating PDF with ${issues.length} issues`);
-
-  const pdfBytes = fs.readFileSync(inputPath);
-  const pdfDoc = await PDFDocument.load(pdfBytes);
-
-  const phrases = [];
-  for (const issue of issues) {
-    for (const phrase of issue.anchorPhrases || []) {
-      if (typeof phrase === 'string' && phrase.length >= 8 && phrase.length <= 160) {
-        phrases.push(phrase);
-      }
-    }
-  }
-
-  console.log(`Searching for ${phrases.length} anchor phrases in PDF`);
-
-  let positions = [];
+/**
+ * Where phrases are in a PDF. Returns [{ pageIndex, phrase, quads: [{ x1, y1, x2, y2 }] }], one
+ * box per line the phrase covers, in PDF page coordinates (origin bottom-left, as pdf.js gives
+ * them and as annotations use them: no flipping).
+ */
+async function locatePhrases(pdfPath, anchorPhrases, maxMatchesPerPhrase = 1) {
+  const phrases = Array.from(new Set((anchorPhrases || []).filter((p) => typeof p === 'string' && p.trim().length >= 8)));
+  if (!phrases.length) return [];
+  const pdfjsLib = await getPdfJs();
+  const pdfData = new Uint8Array(fs.readFileSync(pdfPath));
+  const pdf = await pdfjsLib.getDocument({ data: pdfData, useSystemFonts: true, isEvalSupported: false }).promise;
+  const results = [];
   try {
-    positions = await extractAnchorsWithPositions(inputPath, phrases);
-    console.log(`Found ${positions.length} anchor phrase positions`);
-  } catch (error) {
-    console.warn('Anchor extraction failed, proceeding with page-level notes only:', error.message);
-  }
-
-  const foundPhrases = new Set(positions.map((pos) => normalizePhrase(pos.phrase)));
-  const unplacedIssues = issues.filter((issue) =>
-    !(issue.anchorPhrases || []).some((phrase) => foundPhrases.has(normalizePhrase(phrase)))
-  );
-
-  const byPage = new Map();
-  for (const pos of positions) {
-    if (!byPage.has(pos.pageIndex)) byPage.set(pos.pageIndex, []);
-    byPage.get(pos.pageIndex).push(pos);
-  }
-
-  for (let pageIndex = 0; pageIndex < pdfDoc.getPageCount(); pageIndex++) {
-    const page = pdfDoc.getPage(pageIndex);
-    const pageWidth = page.getWidth();
-    const pageHeight = page.getHeight();
-    const pagePositions = byPage.get(pageIndex) || [];
-
-    console.log(`Page ${pageIndex + 1}: Found ${pagePositions.length} anchor positions`);
-
-    pagePositions.slice(0, 30).forEach((pos) => {
-      const rect = getHighlightRect(pos, pageWidth, pageHeight);
-      page.drawRectangle({
-        x: rect.x,
-        y: rect.y,
-        width: rect.width,
-        height: rect.height,
-        color: rgb(1, 1, 0),
-        opacity: 0.3,
-        borderColor: rgb(1, 0.7, 0),
-        borderOpacity: 0.8,
-        borderWidth: 1
-      });
-      page.drawText('^', {
-        x: rect.x - 8,
-        y: rect.y + rect.height - 8,
-        size: 12,
-        color: rgb(1, 0.2, 0.2)
-      });
-    });
-
-    // Each note goes on the page(s) where its text was found; notes not found anywhere go on page 1.
-    let issuesToShow = pagePositions.length > 0
-      ? issues.filter((issue) =>
-          (issue.anchorPhrases || []).some((phrase) =>
-            pagePositions.some((pos) => normalizePhrase(pos.phrase) === normalizePhrase(phrase))
-          )
-        )
-      : [];
-    if (pageIndex === 0) issuesToShow = [...issuesToShow, ...unplacedIssues];
-    if (issuesToShow.length === 0) continue;
-
-    const pageDict = page.node;
-    let annotsArray = pageDict.get(PDFName.of('Annots'));
-    if (!annotsArray) {
-      annotsArray = PDFArray.withContext(pdfDoc.context);
-      pageDict.set(PDFName.of('Annots'), annotsArray);
+    for (let pageIndex = 1; pageIndex <= pdf.numPages; pageIndex++) {
+      const page = await pdf.getPage(pageIndex);
+      const textContent = await page.getTextContent();
+      const items = textContent.items.filter((it) => typeof it.str === 'string');
+      // Items joined with spaces; phrases are matched token by token so they may span lines.
+      const starts = [];
+      let joined = '';
+      for (const item of items) {
+        starts.push(joined.length);
+        joined += `${item.str} `;
+      }
+      for (const phrase of phrases) {
+        const pattern = phrasePattern(phrase);
+        if (!pattern) continue;
+        const regex = new RegExp(pattern, 'gi');
+        let found = 0;
+        let match;
+        while (found < maxMatchesPerPhrase && (match = regex.exec(joined)) !== null) {
+          found += 1;
+          const quads = quadsForRange(items, starts, match.index, match.index + match[0].length);
+          if (quads.length) results.push({ pageIndex: pageIndex - 1, phrase, quads });
+        }
+      }
+      page.cleanup();
     }
+  } finally {
+    await pdf.destroy().catch(() => {});
+  }
+  return results;
+}
 
-    const occupiedAnnotationPoints = [];
+// The boxes covering characters [from, to) of the joined text: part of each item it touches,
+// merged per line.
+function quadsForRange(items, starts, from, to) {
+  const boxes = [];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const itemStart = starts[i];
+    const itemEnd = itemStart + item.str.length;
+    if (itemEnd <= from || itemStart >= to || !item.str.length) continue;
+    const [a, b, c, d, tx, ty] = item.transform || [1, 0, 0, 1, 0, 0];
+    const fontHeight = Math.hypot(c, d) || item.height || 10;
+    const width = item.width || fontHeight * 0.5 * item.str.length;
+    // Upright text: the covered characters only. Rotated text: the whole item.
+    const upright = Math.abs(b) < 0.01 && Math.abs(c) < 0.01 && a > 0;
+    const s = upright ? Math.max(0, from - itemStart) / item.str.length : 0;
+    const e = upright ? Math.min(item.str.length, to - itemStart) / item.str.length : 1;
+    // Character positions inside an item are estimated, so a partly covered item gets a little slack.
+    const slack = e < 1 || s > 0 ? fontHeight * 0.3 : 0;
+    const box = {
+      x1: tx + width * s - (s > 0 ? slack : 0),
+      x2: tx + width * e + (e < 1 ? slack : 0),
+      y1: ty - fontHeight * 0.22,
+      y2: ty + fontHeight * 0.9
+    };
+    const last = boxes[boxes.length - 1];
+    if (last && Math.abs(last.y1 - box.y1) < fontHeight * 0.4 && box.x1 - last.x2 < fontHeight * 2) {
+      last.x1 = Math.min(last.x1, box.x1);
+      last.x2 = Math.max(last.x2, box.x2);
+      last.y1 = Math.min(last.y1, box.y1);
+      last.y2 = Math.max(last.y2, box.y2);
+    } else {
+      boxes.push(box);
+    }
+  }
+  return boxes.filter((q) => q.x2 - q.x1 > 0.5);
+}
 
-    issuesToShow.slice(0, 25).forEach((issue, idx) => {
-      const text = (issue.note || '').slice(0, 500);
-      if (!text) return;
+// Kept for callers that want one position per match (first box).
+async function extractAnchorsWithPositions(pdfPath, anchorPhrases, maxMatchesPerPhrase = 3) {
+  const located = await locatePhrases(pdfPath, anchorPhrases, maxMatchesPerPhrase);
+  return located.map(({ pageIndex, phrase, quads }) => ({
+    pageIndex, phrase, x: quads[0].x1, y: quads[0].y1, w: quads[0].x2 - quads[0].x1, h: quads[0].y2 - quads[0].y1, quads
+  }));
+}
 
-      let commentX = pageWidth - 30;
-      let commentY = clamp(pageHeight - 50 - (idx * 28), 24, pageHeight - 24);
+const HIGHLIGHT = [1, 0.84, 0.2];
+const NOTE = [1, 0.75, 0.1];
+const DEFAULT_AUTHOR = 'Reviewer';
 
-      const matchingPos = pagePositions.find((pos) =>
-        (issue.anchorPhrases || []).some((phrase) => normalizePhrase(phrase) === normalizePhrase(pos.phrase))
-      );
+// PDF dates look like D:20261208143000Z.
+const pdfDate = (date = new Date()) => `D:${date.toISOString().replace(/[-:T]/g, '').slice(0, 14)}Z`;
+// Unicode-safe text (literal strings would garble quotes, dashes and accents).
+const pdfText = (value) => PDFHexString.fromText(String(value || ''));
 
-      if (matchingPos) {
-        const rect = getHighlightRect(matchingPos, pageWidth, pageHeight);
-        commentX = clamp(rect.x + rect.width + 8, 12, pageWidth - 24);
-        commentY = clamp(rect.y + rect.height - 4, 24, pageHeight - 24);
-      }
+function splitNote(note, index) {
+  const text = String(note || '').trim().slice(0, 4000);
+  const colon = text.indexOf(':');
+  const subject = colon > 0 && colon <= 80 ? text.slice(0, colon).trim() : `Comment ${index + 1}`;
+  return { text, subject };
+}
 
-      const adjusted = avoidAnnotationOverlap(
-        { x: commentX, y: commentY },
-        occupiedAnnotationPoints,
-        pageWidth,
-        pageHeight
-      );
+function commonFields(context, { text, subject, author, color, index, now }) {
+  return {
+    Type: 'Annot',
+    Contents: pdfText(text),
+    T: pdfText(author),
+    Subj: pdfText(subject),
+    M: PDFString.of(now),
+    CreationDate: PDFString.of(now),
+    NM: PDFString.of(`acex-${Date.now().toString(36)}-${index}`),
+    F: 4, // print
+    C: color
+  };
+}
 
-      try {
-        const annotationDict = PDFDict.withContext(pdfDoc.context);
-        annotationDict.set(PDFName.of('Type'), PDFName.of('Annot'));
-        annotationDict.set(PDFName.of('Subtype'), PDFName.of('Text'));
+// A highlight over the boxes, drawn by its own appearance (multiply blend, so text stays legible).
+function addHighlight(pdfDoc, page, quads, fields) {
+  const context = pdfDoc.context;
+  const pad = 1;
+  const rect = [
+    Math.min(...quads.map((q) => q.x1)) - pad,
+    Math.min(...quads.map((q) => q.y1)) - pad,
+    Math.max(...quads.map((q) => q.x2)) + pad,
+    Math.max(...quads.map((q) => q.y2)) + pad
+  ];
+  const quadPoints = quads.flatMap((q) => [q.x1, q.y2, q.x2, q.y2, q.x1, q.y1, q.x2, q.y1]);
+  const appearance = context.formXObject([
+    pushGraphicsState(),
+    setGraphicsState('GS0'),
+    setFillingRgbColor(...HIGHLIGHT),
+    ...quads.flatMap((q) => [rectangle(q.x1, q.y1, q.x2 - q.x1, q.y2 - q.y1), fill()]),
+    popGraphicsState()
+  ], {
+    BBox: rect,
+    Resources: { ExtGState: { GS0: { Type: 'ExtGState', BM: 'Multiply', ca: 0.55, CA: 0.55 } } }
+  });
+  const annotation = context.obj({
+    ...fields,
+    Subtype: 'Highlight',
+    Rect: rect,
+    QuadPoints: quadPoints,
+    CA: 1,
+    AP: { N: context.register(appearance) }
+  });
+  return attach(pdfDoc, page, annotation, rect);
+}
 
-        const rectArray = PDFArray.withContext(pdfDoc.context);
-        rectArray.push(PDFNumber.of(adjusted.x));
-        rectArray.push(PDFNumber.of(adjusted.y - 15));
-        rectArray.push(PDFNumber.of(adjusted.x + 20));
-        rectArray.push(PDFNumber.of(adjusted.y + 5));
-        annotationDict.set(PDFName.of('Rect'), rectArray);
-        annotationDict.set(PDFName.of('Contents'), PDFString.of(text));
+// A sticky note (the viewer draws its icon).
+function addNote(pdfDoc, page, x, y, fields) {
+  const rect = [x, y - 18, x + 18, y];
+  const annotation = pdfDoc.context.obj({ ...fields, Subtype: 'Text', Name: 'Comment', Open: false, Rect: rect });
+  return attach(pdfDoc, page, annotation, rect);
+}
 
-        const criterionName = text.split(':')[0] || `Feedback ${idx + 1}`;
-        annotationDict.set(PDFName.of('T'), PDFString.of(criterionName));
+// Add an annotation (and its pop-up, where the comment opens) to the page.
+function attach(pdfDoc, page, annotation, rect) {
+  const context = pdfDoc.context;
+  const ref = context.register(annotation);
+  const box = page.getCropBox();
+  const popupWidth = 220;
+  const popupRect = [
+    clamp(rect[2] + 6, box.x, box.x + box.width - popupWidth),
+    clamp(rect[3] - 120, box.y, box.y + box.height - 120),
+    0, 0
+  ];
+  popupRect[2] = popupRect[0] + popupWidth;
+  popupRect[3] = popupRect[1] + 120;
+  const popupRef = context.register(context.obj({ Type: 'Annot', Subtype: 'Popup', Rect: popupRect, Open: false, Parent: ref, F: 28 }));
+  annotation.set(PDFName.of('Popup'), popupRef);
+  annotation.set(PDFName.of('P'), page.ref);
+  let annots = page.node.lookup(PDFName.of('Annots'));
+  if (!(annots instanceof PDFArray)) {
+    annots = context.obj([]);
+    page.node.set(PDFName.of('Annots'), annots);
+  }
+  annots.push(ref);
+  annots.push(popupRef);
+  return ref;
+}
 
-        const colorArray = PDFArray.withContext(pdfDoc.context);
-        colorArray.push(PDFNumber.of(1));
-        colorArray.push(PDFNumber.of(0.8));
-        colorArray.push(PDFNumber.of(0));
-        annotationDict.set(PDFName.of('C'), colorArray);
+/**
+ * Write a copy of the PDF with the issues as annotations. Each issue is
+ * { anchorPhrases: [words from the document], note: 'Label: comment' }.
+ * options.author is the reviewer name shown on every annotation.
+ * Returns { highlights, notes }.
+ */
+async function annotatePdfWithIssues(inputPath, outputPath, issues, options = {}) {
+  const author = String(options.author || '').trim().slice(0, 120) || DEFAULT_AUTHOR;
+  const list = (issues || []).filter((issue) => String(issue?.note || '').trim());
+  const pdfDoc = await PDFDocument.load(fs.readFileSync(inputPath), { updateMetadata: false });
+  const pages = pdfDoc.getPages();
 
-        annotsArray.push(annotationDict);
-      } catch (error) {
-        console.warn(`Failed to create annotation ${idx + 1}:`, error.message);
-      }
-    });
-
-    console.log(`Added ${Math.min(issuesToShow.length, 25)} PDF comment annotations to page ${pageIndex + 1}`);
+  const phrases = list.flatMap((issue) => (issue.anchorPhrases || []).filter((p) => typeof p === 'string' && p.length >= 8 && p.length <= 160));
+  let located = [];
+  try {
+    located = await locatePhrases(inputPath, phrases, 1);
+  } catch (error) {
+    console.warn('Finding comment positions in the PDF failed; all comments become margin notes:', error.message);
+  }
+  const byPhrase = new Map();
+  for (const hit of located) {
+    const key = normalizePhrase(hit.phrase);
+    if (!byPhrase.has(key)) byPhrase.set(key, hit);
   }
 
-  const outBytes = await pdfDoc.save();
-  fs.writeFileSync(outputPath, outBytes);
-  console.log(`PDF annotation complete: ${outputPath}`);
-  return outputPath;
+  const now = pdfDate();
+  let highlights = 0;
+  const unplaced = [];
+  list.forEach((issue, index) => {
+    const { text, subject } = splitNote(issue.note, index);
+    const hit = (issue.anchorPhrases || []).map((p) => byPhrase.get(normalizePhrase(p))).find(Boolean);
+    if (!hit || !pages[hit.pageIndex]) {
+      unplaced.push({ text, subject, index });
+      return;
+    }
+    addHighlight(pdfDoc, pages[hit.pageIndex], hit.quads, commonFields(pdfDoc.context, { text, subject, author, color: HIGHLIGHT, index, now }));
+    highlights += 1;
+  });
+
+  // Margin notes, top to bottom, continuing on the next pages.
+  let pageIndex = 0;
+  let slot = 0;
+  for (const { text, subject, index } of unplaced) {
+    let page = pages[pageIndex];
+    let box = page.getCropBox();
+    let y = box.y + box.height - 30 - slot * 24;
+    if (y < box.y + 30 && pageIndex < pages.length - 1) {
+      pageIndex += 1;
+      slot = 0;
+      page = pages[pageIndex];
+      box = page.getCropBox();
+      y = box.y + box.height - 30;
+    }
+    addNote(pdfDoc, page, box.x + box.width - 26, Math.max(y, box.y + 20), commonFields(pdfDoc.context, { text, subject, author, color: NOTE, index, now }));
+    slot += 1;
+  }
+
+  fs.writeFileSync(outputPath, await pdfDoc.save());
+  console.log(`PDF annotated: ${highlights} highlighted comment(s), ${unplaced.length} margin note(s) -> ${outputPath}`);
+  return { highlights, notes: unplaced.length, outputPath };
 }
 
 function buildIssuesFromMarking(markingResult) {
@@ -318,7 +346,7 @@ async function findPhrasePages(pdfPath, phrases) {
   const wanted = Array.from(new Set((phrases || []).filter((phrase) => typeof phrase === 'string' && phrase.length >= 8)));
   const pages = new Map();
   if (wanted.length === 0) return pages;
-  for (const position of await extractAnchorsWithPositions(pdfPath, wanted, 1)) {
+  for (const position of await locatePhrases(pdfPath, wanted, 1)) {
     if (!pages.has(position.phrase)) pages.set(position.phrase, position.pageIndex + 1);
   }
   return pages;
@@ -338,6 +366,8 @@ function buildReviewIssues(reviewComments) {
 
 module.exports = {
   annotatePdfWithIssues,
+  locatePhrases,
+  extractAnchorsWithPositions,
   buildIssuesFromMarking,
   buildReviewIssues,
   findPhrasePages,

@@ -70,3 +70,21 @@ test('each detailed review comment is a Word comment on the paragraph it quotes'
   assert.match(paragraphs[3], /commentRangeStart w:id="1"\/><w:r><w:t>Several authors/);
   assert.doesNotMatch(paragraphs[0] + paragraphs[2], /comment/);
 });
+
+test('comments are signed with the reviewer name and initials', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docx-author-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const input = path.join(dir, 'in.docx');
+  const output = path.join(dir, 'out.docx');
+  await writeDocx(input, paragraph('Teachers leave rural schools within two years.'));
+  const marking = { scores: [{ criterion_name: 'Argument', feedback: 'Cite a source.' }] };
+
+  await addCommentsToDocx(input, output, marking, { author: 'Dr Ada <Nkosi> & Co' });
+  let comments = await readEntry(output, 'word/comments.xml');
+  assert.match(comments, /w:author="Dr Ada &lt;Nkosi&gt; &amp; Co"/, 'escaped');
+  assert.match(comments, /w:initials="ANC"/, 'initials: letters only, without the title');
+
+  await addCommentsToDocx(input, output, marking);
+  comments = await readEntry(output, 'word/comments.xml');
+  assert.match(comments, /w:author="Reviewer" w:initials="R"/, 'a neutral default, not the product name');
+});

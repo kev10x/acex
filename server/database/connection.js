@@ -1048,6 +1048,14 @@ const initDatabase = async () => {
         if ((addonAccessCheck.rows?.[0]?.count || addonAccessCheck?.[0]?.count || 0) === 0) {
           await query(`ALTER TABLE organisation_addons ADD COLUMN access_json TEXT NULL`);
         }
+        // Reviewer name: author of a user's PDF annotations and Word comments
+        const reviewerNameCheck = await query(`
+          SELECT COUNT(*) as count FROM information_schema.COLUMNS
+          WHERE table_schema = DATABASE() AND table_name = 'users' AND column_name = 'reviewer_name'
+        `);
+        if ((reviewerNameCheck.rows?.[0]?.count || reviewerNameCheck?.[0]?.count || 0) === 0) {
+          await query(`ALTER TABLE users ADD COLUMN reviewer_name VARCHAR(120) NULL`);
+        }
         // AI usage per organisation and feature (usage dashboard)
         await query(`
           CREATE TABLE IF NOT EXISTS ai_usage_events (
@@ -2950,6 +2958,7 @@ const initDatabase = async () => {
         // Each add-on's setup answers (house style, course monitoring plan, ...)
         await query(`ALTER TABLE organisation_addons ADD COLUMN IF NOT EXISTS config_json TEXT NULL`);
         await query(`ALTER TABLE organisation_addons ADD COLUMN IF NOT EXISTS access_json TEXT NULL`);
+        await query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS reviewer_name VARCHAR(120) NULL`);
         await query(`
           CREATE TABLE IF NOT EXISTS ai_usage_events (
             id BIGSERIAL PRIMARY KEY,

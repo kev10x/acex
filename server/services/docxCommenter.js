@@ -81,25 +81,31 @@ function createCommentsRoot() {
   ].join('');
 }
 
-function buildCommentXml(id, text) {
+// Initials for Word's comment balloons ("Ada Nkosi" -> "AN").
+function initialsOf(name) {
+  const letters = String(name || '').replace(/^(dr|prof|mr|mrs|ms|mx)\.?\s+/i, '').split(/\s+/).map((w) => (w.match(/\p{L}/u) || [''])[0]).join('');
+  return (letters || 'R').slice(0, 4).toUpperCase();
+}
+
+function buildCommentXml(id, text, author = 'Reviewer') {
   const lines = String(text || '')
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
-  const paragraphs = (lines.length ? lines : ['MarkMate feedback']).map((line) => (
+  const paragraphs = (lines.length ? lines : ['Feedback']).map((line) => (
     `<w:p><w:r><w:t xml:space="preserve">${escapeXml(line)}</w:t></w:r></w:p>`
   )).join('');
 
-  return `<w:comment w:id="${id}" w:author="MarkMate" w:initials="MM" w:date="${new Date().toISOString()}">${paragraphs}</w:comment>`;
+  return `<w:comment w:id="${id}" w:author="${escapeXml(author)}" w:initials="${escapeXml(initialsOf(author))}" w:date="${new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')}">${paragraphs}</w:comment>`;
 }
 
-function ensureCommentsXml(entries, comments) {
+function ensureCommentsXml(entries, comments, author) {
   const existing = entries.get('word/comments.xml')?.toString('utf8') || createCommentsRoot();
   const startId = getNextCommentId(existing);
   const xmlComments = comments.map((comment, index) => ({
     ...comment,
     id: startId + index,
-    xml: buildCommentXml(startId + index, comment.text)
+    xml: buildCommentXml(startId + index, comment.text, author)
   }));
 
   const updated = existing.includes('</w:comments>')
@@ -264,7 +270,9 @@ function buildCommentsFromMarking(markingResult) {
   return comments.filter((comment) => String(comment.text || '').trim());
 }
 
-async function addCommentsToDocx(inputPath, outputPath, markingResult) {
+/** Write a copy of the Word document with the marking as comments; options.author is the reviewer name. */
+async function addCommentsToDocx(inputPath, outputPath, markingResult, options = {}) {
+  const author = String(options.author || '').trim().slice(0, 120) || 'Reviewer';
   const entries = await readAllZipEntries(inputPath);
   const documentXml = entries.get('word/document.xml')?.toString('utf8');
   if (!documentXml) {
@@ -276,7 +284,7 @@ async function addCommentsToDocx(inputPath, outputPath, markingResult) {
     throw new Error('No marking comments were available to insert.');
   }
 
-  const commentsWithIds = ensureCommentsXml(entries, comments);
+  const commentsWithIds = ensureCommentsXml(entries, comments, author);
   ensureContentType(entries);
   ensureCommentsRelationship(entries);
   entries.set('word/document.xml', Buffer.from(annotateDocumentXml(documentXml, commentsWithIds), 'utf8'));

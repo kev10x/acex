@@ -21,6 +21,7 @@ import ReviewCommentsPanel from './ReviewCommentsPanel';
 import EditableFeedback from './EditableFeedback';
 import DocumentChatWidget from './DocumentChatWidget';
 import DocumentPreviewPane, { type PreviewTarget } from './DocumentPreviewPane';
+import ReviewerNameField from './ReviewerNameField';
 
 type GroupByOption = 'none' | 'rubric' | 'date' | 'folder';
 
@@ -469,7 +470,10 @@ const ResultsDashboard: React.FC = () => {
       setTimeout(() => window.URL.revokeObjectURL(url), 100);
     } catch (err: any) {
       if (err.response?.status === 404) {
-        setError('Annotated PDF not found. This result may have been marked with report generation instead of annotation.');
+        // Error bodies arrive as blobs (the request asks for a file).
+        let message = 'An annotated PDF could not be made for this result.';
+        try { message = JSON.parse(await (err.response.data as Blob).text())?.message || message; } catch { /* keep the default */ }
+        setError(message);
       } else {
         setError(err.response?.data?.error || 'Failed to view annotated PDF');
       }
@@ -2259,6 +2263,7 @@ const ResultsDashboard: React.FC = () => {
                       View Annotated PDF
                     </button>
                   ) : null}
+                  {(isDocxResult(selectedResult) || isPdfResult(selectedResult)) && <ReviewerNameField className="order-last w-full" />}
                   {allowDownloadResults && (
                     <button
                       onClick={() => handleDownloadPDF(selectedResult.id)}
