@@ -339,7 +339,7 @@ export function PendingRevisionCard({ revision, onRetry, onDelete }: { revision:
     }
   };
   return (
-    <div className={`flex flex-wrap items-center gap-3 rounded-xl border px-4 py-3 ${failed ? 'border-red-200 bg-red-50' : 'border-primary-200 bg-primary-50/50'}`}>
+    <div className={`flex flex-wrap items-center gap-3 rounded-xl border px-3 sm:px-4 py-3 ${failed ? 'border-red-200 bg-red-50' : 'border-primary-200 bg-primary-50/50'}`}>
       <span className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full bg-primary-100 text-sm font-bold text-primary-700">
         {revision.draft_number ?? revision.revision_number}
       </span>
@@ -440,13 +440,13 @@ function RevisionCard({
     <div className="border border-gray-200 rounded-xl overflow-hidden">
       <button
         onClick={onToggle}
-        className="w-full flex items-center gap-3 px-4 py-3 bg-white hover:bg-gray-50 text-left transition-colors"
+        className="w-full flex items-center gap-2 sm:gap-3 px-3 sm:px-4 py-3 bg-white hover:bg-gray-50 text-left transition-colors"
       >
         <span className="flex-shrink-0 w-7 h-7 rounded-full bg-primary-100 text-primary-700 font-bold text-sm flex items-center justify-center">
           {number}
         </span>
         <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
             <span className="text-sm font-semibold text-gray-800">
               Revision {number}
             </span>
@@ -465,12 +465,12 @@ function RevisionCard({
               {editingComparison ? ` · ${editingComparison.corrected} of ${editingComparison.previous_total} earlier issues corrected` : ''}
             </p>
           ) : (
-            <div className="mt-1 w-48">
+            <div className="mt-1 w-full max-w-[12rem]">
               <ProgressBar score={revision.progress_score ?? 0} baseline={number > 1 ? baseline : undefined} />
             </div>
           )}
         </div>
-        <div className="text-right flex-shrink-0 mr-2">
+        <div className="text-right flex-shrink-0 sm:mr-2">
           <span className="text-sm font-semibold text-gray-700">
             {isEditing ? `${issues.length} issue${issues.length === 1 ? '' : 's'}` : `${revision.total_score ?? 0}/${totalPoints}`}
           </span>
@@ -480,12 +480,12 @@ function RevisionCard({
 
       {isExpanded && (
         <div className="border-t border-gray-200">
-          <div className="flex border-b border-gray-200 bg-gray-50">
+          <div className="flex overflow-x-auto border-b border-gray-200 bg-gray-50">
             {tabs.map(tab => (
               <button
                 key={tab}
                 onClick={() => setActiveTab(tab as typeof activeTab)}
-                className={`px-4 py-2 text-xs font-semibold capitalize transition-colors ${
+                className={`flex-shrink-0 whitespace-nowrap px-3 sm:px-4 py-2 text-xs font-semibold capitalize transition-colors ${
                   activeTab === tab
                     ? 'border-b-2 border-primary-600 text-primary-700 bg-white'
                     : 'text-gray-500 hover:text-gray-700'
@@ -495,7 +495,7 @@ function RevisionCard({
               </button>
             ))}
           </div>
-          <div className="p-4 bg-white">
+          <div className="p-3 sm:p-4 bg-white">
             {activeTab === 'editing' && (
               <EditingIssuesPanel issues={issues} title={`Revision ${number}${revision.filename ? ` – ${revision.filename}` : ''}: editing issues`} />
             )}
@@ -578,7 +578,7 @@ function ChapterOverview({ series, onOpen }: { series: SeriesWithRevisions; onOp
             <th className="px-3 py-2 font-medium">Chapter</th>
             <th className="px-3 py-2 font-medium">Drafts</th>
             <th className="px-3 py-2 font-medium">Latest</th>
-            <th className="px-3 py-2 font-medium">Last upload</th>
+            <th className="hidden px-3 py-2 font-medium sm:table-cell">Last upload</th>
           </tr>
         </thead>
         <tbody>
@@ -611,7 +611,7 @@ function ChapterOverview({ series, onOpen }: { series: SeriesWithRevisions; onOp
                 </td>
                 <td className="px-3 py-2 text-gray-700">{drafts.length}</td>
                 <td className="px-3 py-2">{status}</td>
-                <td className="px-3 py-2 text-xs text-gray-500">{latest ? new Date(latest.uploaded_at).toLocaleDateString() : '—'}</td>
+                <td className="hidden px-3 py-2 text-xs text-gray-500 sm:table-cell">{latest ? new Date(latest.uploaded_at).toLocaleDateString() : '—'}</td>
               </tr>
             );
           })}
@@ -737,15 +737,15 @@ function SeriesDetail({
   return (
     <div className="flex flex-col gap-4">
       {/* Header */}
-      <div className="flex items-start gap-3">
+      <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
         <button onClick={onBack} className="text-gray-400 hover:text-gray-600 mt-0.5" aria-label="Back to the list">
           <ChevronRight className="w-5 h-5 rotate-180" />
         </button>
         <div className="flex-1 min-w-0">
-          <h2 className="text-lg font-semibold text-gray-900">{series.name}</h2>
+          <h2 className="break-words text-lg font-semibold text-gray-900">{series.name}</h2>
           <p className="text-sm text-gray-500">
             {series.student_name} · {series.rubric_name}
-            {!readOnly && series.student_linked && <span className="ml-2 rounded bg-emerald-50 px-1.5 py-0.5 text-xs text-emerald-700">student can view</span>}
+            {!readOnly && series.student_linked && <span className="ml-2 inline-block whitespace-nowrap rounded bg-emerald-50 px-1.5 py-0.5 text-xs text-emerald-700">student can view</span>}
           </p>
           {!readOnly && (
             <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -759,7 +759,7 @@ function SeriesDetail({
           )}
         </div>
         {view !== 'overview' && (
-          <div className="text-right">
+          <div className="w-full pl-8 sm:w-auto sm:pl-0 sm:text-right">
             {marked.length > 0 ? (
               <div className="text-2xl font-bold text-gray-900">{latest.toFixed(1)}%</div>
             ) : (
@@ -825,7 +825,7 @@ function SeriesDetail({
               ] as const).filter(([value]) => value === 'full' || hasAddon(user, 'editing_check')).map(([value, label, hint]) => (
                 <label
                   key={value}
-                  className={`flex min-w-[14rem] flex-1 cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 ${checkType === value ? 'border-primary-500 bg-primary-50' : 'border-gray-200 hover:bg-gray-50'}`}
+                  className={`flex basis-full sm:basis-0 sm:min-w-[14rem] flex-1 cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 ${checkType === value ? 'border-primary-500 bg-primary-50' : 'border-gray-200 hover:bg-gray-50'}`}
                 >
                   <input
                     type="radio"
@@ -1382,8 +1382,8 @@ export default function RevisionTracker({ readOnly = false }: { readOnly?: boole
   return (
     <div className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
       {/* Header */}
-      <div className="px-6 py-4 border-b border-gray-200 flex items-center justify-between">
-        <div className="flex items-center gap-3">
+      <div className="px-4 sm:px-6 py-4 border-b border-gray-200 flex items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-3">
           <TrendingUp className="w-5 h-5 text-primary-600" />
           <div>
             <h1 className="text-base font-semibold text-gray-900">Revision Tracking</h1>
@@ -1397,7 +1397,7 @@ export default function RevisionTracker({ readOnly = false }: { readOnly?: boole
         {!readOnly && (
           <button
             onClick={() => setShowCreate(true)}
-            className="flex items-center gap-1.5 bg-primary-600 text-white text-sm font-semibold px-3 py-2 rounded-lg hover:bg-primary-700 transition-colors shadow-sm"
+            className="flex flex-shrink-0 items-center gap-1.5 whitespace-nowrap bg-primary-600 text-white text-sm font-semibold px-3 py-2 rounded-lg hover:bg-primary-700 transition-colors shadow-sm"
           >
             <Plus className="w-4 h-4" />
             New Series
@@ -1405,9 +1405,9 @@ export default function RevisionTracker({ readOnly = false }: { readOnly?: boole
         )}
       </div>
 
-      <div className="flex min-h-[500px]">
-        {/* Left sidebar — student folders */}
-        <div className="w-72 flex-shrink-0 border-r border-gray-200 p-3 overflow-y-auto">
+      <div className="flex flex-col md:flex-row md:min-h-[500px]">
+        {/* Left sidebar — student folders (on phones: shown until a series is opened) */}
+        <div className={`${selectedSeriesId ? 'hidden md:block' : 'block'} w-full md:w-72 flex-shrink-0 md:border-r border-gray-200 p-3 overflow-y-auto`}>
           {loadingList ? (
             <div className="flex items-center justify-center h-24">
               <Loader2 className="w-5 h-5 text-gray-400 animate-spin" />
@@ -1423,8 +1423,8 @@ export default function RevisionTracker({ readOnly = false }: { readOnly?: boole
           )}
         </div>
 
-        {/* Right panel */}
-        <div className="flex-1 p-5 overflow-y-auto">
+        {/* Right panel (on phones: only once a series is opened) */}
+        <div className={`${selectedSeriesId ? 'block' : 'hidden md:block'} min-w-0 flex-1 p-3 sm:p-5 overflow-y-auto`}>
           {!selectedSeriesId && (
             <div className="flex flex-col items-center justify-center h-full text-gray-400 gap-3">
               <TrendingUp className="w-12 h-12 opacity-30" />
