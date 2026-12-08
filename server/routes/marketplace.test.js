@@ -26,7 +26,13 @@ function setupRoutes() {
     recordLegacyOrganisation: async (org) => { calls.push(['legacy', org]); },
     describeOrganisation: async (org) => ({ core: [], addons: [{ id: 'revision_tracker', status: 'active', checked_at: new Date().toISOString() }], org }),
     checkOrganisation: async (org) => { calls.push(['check', org]); },
-    ADDONS: [{ id: 'editing_check' }, { id: 'monitored_assessments' }],
+    ADDONS: [{ id: 'editing_check', name: 'Editing check' }, { id: 'monitored_assessments', name: 'Monitored assessments' }],
+    organisationPeople: async (org) => ({ departments: [{ id: 1, name: 'Law' }], lecturers: [{ id: 20, name: 'Ada', department_id: 1 }], org }),
+    setAddonAccess: async ({ organisationId, addonId, access }) => {
+      if (addonId === 'document_chat') throw Object.assign(new Error('Add this add-on first.'), { status: 409 });
+      calls.push(['access', organisationId, addonId, access]);
+      return access;
+    },
     pendingAddonIds: async (org, addonId) => (addonId === 'monitored_assessments' ? ['assessment_generator', 'monitored_assessments'] : [addonId]),
     configureAddon: async ({ organisationId, addonId, setup }) => {
       if (addonId === 'document_chat') throw Object.assign(new Error('This add-on has no settings'), { status: 404 });
@@ -54,6 +60,12 @@ function setupRoutes() {
       requireRoles: (roles) => (req, res, next) => (roles.includes(req.user.role) ? next() : res.status(403).json({ error: 'Forbidden' }))
     },
     '../services/addonService': addonStub,
+    '../services/aiUsageService': {
+      summarise: async (org, days) => {
+        calls.push(['usage', org, days]);
+        return { days: 30, totals: { calls: 2 }, by_feature: [{ feature: 'editing_check', calls: 2 }, { feature: 'marketplace_setup', calls: 1 }, { feature: 'zzz', calls: 1 }], by_user: [], daily: [] };
+      }
+    },
     '../services/addonSetupService': {
       LEVEL_LABELS: { none: 'Not monitored' },
       hasSetup: (id) => id !== 'assessment_generator',
@@ -102,13 +114,16 @@ test('management manage their own organisation; the super admin chooses one; lec
 });
 
 test('requireAddon blocks a section when its add-on is not added, and lets public requests through', async (t) => {
-  const active = { 5: ['revision_tracker'], 9: [] };
+  // Org 5 has it; org 9 has not; org 7 has it for other lecturers only.
+  const access = { 5: 'allowed', 9: 'missing', 7: 'restricted' };
+  const realAddons = require('../services/addonService');
   const { module: auth, restore } = loadWithMocks(path.join(__dirname, '..', 'middleware', 'auth.js'), {
     '../database/connection': { query: async () => ({ rows: [] }) },
     '../services/addonService': {
       ADDONS: [{ id: 'revision_tracker', name: 'Revision tracker' }],
       ADDON_FOR_FEATURE: {},
-      isAddonActive: async (org, id) => (active[org] || []).includes(id)
+      addonAccess: async (user) => access[user.organisation_id],
+      addonDeniedError: realAddons.addonDeniedError
     }
   });
   t.after(restore);
@@ -121,6 +136,9 @@ test('requireAddon blocks a section when its add-on is not added, and lets publi
   assert.equal(blocked.status, 403);
   assert.deepEqual(blocked.body, { error: '"Revision tracker" is not added for your organisation. Management can add it in the Add-on Marketplace.', addon: 'revision_tracker' });
   assert.equal((await request(app).get('/revisions')).status, 200, 'no user: the route decides');
+  const restricted = await request(app).get('/revisions').set('x-org', '7');
+  assert.equal(restricted.status, 403);
+  assert.match(restricted.body.error, /available only to selected lecturers/);
 });
 
 test('suggest and configure: setup answers for an add-on and what it needs', async (t) => {
@@ -150,4 +168,23 @@ test('suggest and configure: setup answers for an add-on and what it needs', asy
 
   await as(1, '/marketplace/editing_check/install', { setup: { answers: { spelling: 'british' } } });
   assert.deepEqual(calls.find((c) => c[0] === 'install_setup'), ['install_setup', { answers: { spelling: 'british' } }]);
+});
+
+test('usage, people and who can use an add-on', async (t) => {
+  const { app, calls, restore } = setupRoutes();
+  t.after(restore);
+  const usage = await request(app).get('/marketplace/usage?days=7').set('x-user', '1');
+  assert.equal(usage.status, 200);
+  assert.deepEqual(calls.find((c) => c[0] === 'usage'), ['usage', 5, '7']);
+  assert.deepEqual(usage.body.by_feature.map((f) => f.name), ['Editing check', 'Add-on setup suggestions', 'zzz']);
+  assert.equal((await request(app).get('/marketplace/usage').set('x-user', '2')).status, 403, 'management only');
+  assert.equal((await request(app).get('/marketplace/usage').set('x-user', '3')).status, 400, 'the super admin picks an organisation');
+
+  const people = await request(app).get('/marketplace/people').set('x-user', '1');
+  assert.deepEqual(people.body.lecturers.map((u) => u.name), ['Ada']);
+
+  const saved = await request(app).post('/marketplace/editing_check/access').set('x-user', '1').send({ access: { mode: 'selected', user_ids: [20] } });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(calls.find((c) => c[0] === 'access'), ['access', 5, 'editing_check', { mode: 'selected', user_ids: [20] }]);
+  assert.equal((await request(app).post('/marketplace/document_chat/access').set('x-user', '1').send({})).status, 409);
 });

@@ -30,7 +30,8 @@ function setup() {
       { id: 42, series_id: 3, revision_number: 2, track_id: null, assignment_id: 72, marking_result_id: 502, comparison_json: '{"narrative_summary":"x"}', status: 'completed' }
     ],
     assignments: [{ id: 71, file_path: file('a.txt'), filename: 'v1.txt' }, { id: 72, file_path: file('b.txt'), filename: 'v2.txt' }],
-    deletedMarking: []
+    deletedMarking: [],
+    healUpdates: []
   };
   let nextId = 900;
   const trackFilter = (sql, params, offset) => {
@@ -83,6 +84,13 @@ function setup() {
       const a = r && db.assignments.find((x) => x.id === r.assignment_id);
       return a ? [{ filename: a.filename, file_path: a.file_path, extracted_text: 'Draft text of ' + a.filename }] : [];
     }
+    // Self-healing
+    if (q.startsWith('SELECT rv.id, rv.series_id, rv.revision_number, rv.assignment_id, rv.check_type, rv.status, rv.error_message')) {
+      return params[0] === 1 ? (db.healRows || []) : [];
+    }
+    if (q.startsWith("UPDATE revision_submissions SET status = 'failed', error_message = ?")) { db.healUpdates.push(['failed', params[1]]); return {}; }
+    if (q.startsWith("UPDATE revision_submissions SET status = 'processing', error_message = NULL, auto_retries")) { db.healUpdates.push(['retry', params[0]]); return {}; }
+    if (q.startsWith('SELECT id, role, organisation_id, department_id FROM users WHERE id = ?')) return [{ id: params[0], role: 'lecturer', organisation_id: 1 }];
     // Detail
     if (q.startsWith('SELECT rs.*, r.name AS rubric_name, r.total_points, r.criteria')) {
       return db.series.filter((s) => s.id === params[0] && s.user_id === params[1]).map((s) => ({ ...s, rubric_name: 'Thesis rubric', total_points: 100, criteria: '[]' }));
@@ -189,4 +197,25 @@ test('a draft can be previewed by its lecturer (and not by others)', async (t) =
   assert.deepEqual([res.body.kind, res.body.text], ['text', 'Draft text of v2.txt']);
   assert.equal((await request(app).get('/revisions/3/revisions/9/document')).status, 404);
   assert.equal((await request(app).get('/revisions/4/revisions/1/document')).status, 404);
+});
+
+test('self-healing: interrupted and failed drafts are retried once; repeat and permanent failures are left for people', async (t) => {
+  const { db, router, restore } = setup();
+  t.after(restore);
+  const file = db.assignments[0].file_path;
+  const old = new Date(Date.now() - 5 * 60 * 60 * 1000);
+  const recent = new Date();
+  const row = (id, extra) => ({ id, series_id: 3, revision_number: id, assignment_id: 71, check_type: 'full', user_id: 7, file_path: file, filename: 'a.txt', auto_retries: 0, uploaded_at: old, ...extra });
+  db.healRows = [
+    row(1, { status: 'processing' }), // interrupted by a restart: released, then retried
+    row(2, { status: 'failed', error_message: 'AI marking failed: rate limited' }), // retried once
+    row(3, { status: 'failed', error_message: 'AI marking failed again', auto_retries: 1 }), // keeps failing
+    row(4, { status: 'failed', error_message: 'No text could be read from this document, so it cannot be checked.' }), // the lecturer must act
+    row(5, { status: 'processing', uploaded_at: recent }) // may still be starting: left alone
+  ];
+  const result = await router.healRevisions(1);
+  assert.deepEqual(result, { released: 1, retried: 2, keeps_failing: 1, last_error: 'AI marking failed again' });
+  assert.deepEqual(db.healUpdates, [['failed', 1], ['retry', 1], ['retry', 2]]);
+  await router.waitForRevisionJobs();
+  assert.deepEqual(await router.healRevisions(2), { released: 0, retried: 0, keeps_failing: 0, last_error: null }, 'other organisations are untouched');
 });

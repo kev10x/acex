@@ -3,9 +3,9 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { vi } from 'vitest';
 import type { MarketplaceAddon, MarketplaceView } from '../services/api';
 
-const api = vi.hoisted(() => ({ get: vi.fn(), install: vi.fn(), remove: vi.fn(), check: vi.fn(), suggest: vi.fn(), configure: vi.fn() }));
+const api = vi.hoisted(() => ({ get: vi.fn(), install: vi.fn(), remove: vi.fn(), check: vi.fn(), suggest: vi.fn(), configure: vi.fn(), usage: vi.fn(), people: vi.fn(), setAccess: vi.fn() }));
 const refreshUser = vi.hoisted(() => vi.fn(async () => {}));
-vi.mock('../services/api', () => ({ marketplaceAPI: api }));
+vi.mock('../services/api', () => ({ marketplaceAPI: api, getApiErrorMessage: (e: any, fallback: string) => e?.response?.data?.error || fallback }));
 vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ refreshUser }) }));
 
 import AddonMarketplace from './AddonMarketplace';
@@ -120,5 +120,50 @@ describe('AddonMarketplace', () => {
     fireEvent.click(within(dialog).getByText('Save and apply'));
     await waitFor(() => expect(api.configure).toHaveBeenCalledWith('editing_check', null, { answers: { spelling: 'american' } }));
     expect(await screen.findByText('editing check: House style: American spelling.')).toBeTruthy();
+  });
+
+  it('limits an add-on to chosen lecturers, and flags add-ons that need attention', async () => {
+    const chat = addon('document_chat', { status: 'active' });
+    const webcam = addon('webcam_monitoring', { name: 'Webcam monitoring', status: 'needs_attention' });
+    api.get.mockResolvedValue({ data: view([chat, webcam]) });
+    api.people.mockResolvedValue({ data: { departments: [{ id: 1, name: 'Law' }], lecturers: [{ id: 20, name: 'Ada', department_id: 1 }, { id: 21, name: 'Ben', department_id: null }] } });
+    api.setAccess.mockResolvedValue({ data: view([{ ...chat, access: { mode: 'selected', department_ids: [1], user_ids: [21] } }, webcam]) });
+
+    render(<AddonMarketplace />);
+    expect(await screen.findByText(/Webcam monitoring needs attention/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('Who can use document chat'));
+    const dialog = screen.getByRole('dialog');
+    fireEvent.click(within(dialog).getByLabelText('Only chosen departments and lecturers'));
+    fireEvent.click(await within(dialog).findByLabelText('Law'));
+    expect((within(dialog).getByRole('checkbox', { name: /Ada/ }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /Ben/ }));
+    expect(within(dialog).getByText('2 of 2 lecturers can use it.')).toBeTruthy();
+    fireEvent.click(within(dialog).getByText('Save'));
+    await waitFor(() => expect(api.setAccess).toHaveBeenCalledWith('document_chat', null, { mode: 'selected', department_ids: [1], user_ids: [21] }));
+    expect(await screen.findByText('Limited to 1 department and 1 lecturer')).toBeTruthy();
+    expect(refreshUser).toHaveBeenCalled();
+  });
+
+  it('shows AI usage by add-on and person', async () => {
+    api.get.mockResolvedValue({ data: view([addon('document_chat', { status: 'active' })]) });
+    api.usage.mockResolvedValue({
+      data: {
+        days: 30, since: '', totals: { calls: 12, errors: 1, tokens: 54000, cost_usd: 0.42 },
+        by_feature: [{ feature: 'revision_tracker', name: 'Revision tracker', calls: 8, errors: 1, tokens: 50000, cost_usd: 0.4 }, { feature: 'document_chat', name: 'Lecturer document chat', calls: 4, errors: 0, tokens: 4000, cost_usd: 0.004 }],
+        by_user: [{ user_id: 7, name: 'Ada', calls: 12, cost_usd: 0.42 }],
+        daily: [{ date: '2026-12-07', calls: 4, cost_usd: 0.1 }, { date: '2026-12-08', calls: 8, cost_usd: 0.32 }]
+      }
+    });
+    render(<AddonMarketplace />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Usage' }));
+    expect(await screen.findAllByText('$0.42')).toHaveLength(2); // the total and Ada's row
+    expect(screen.getByText('54,000')).toBeTruthy();
+    expect(screen.getByText('< $0.01')).toBeTruthy();
+    expect(screen.getByText('Ada')).toBeTruthy();
+    expect(api.usage).toHaveBeenCalledWith(null, 30);
+    fireEvent.click(screen.getByText('7 days'));
+    await waitFor(() => expect(api.usage).toHaveBeenLastCalledWith(null, 7));
+    fireEvent.click(await screen.findByText('Show as table'));
+    expect(screen.getByRole('cell', { name: '$0.32' })).toBeTruthy();
   });
 });

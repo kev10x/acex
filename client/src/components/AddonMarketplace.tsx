@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Cpu, GripVertical, Loader2, Plus, Puzzle, RefreshCw, Settings2, Trash2, Wrench, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Cpu, GripVertical, Loader2, Plus, Puzzle, RefreshCw, Settings2, Trash2, Users, Wrench, XCircle } from 'lucide-react';
 import { marketplaceAPI, type AddonSetupInput, type MarketplaceAddon, type MarketplaceView } from '../services/api';
 import AddonSetupForm from './AddonSetupForm';
+import AddonUsagePanel from './AddonUsagePanel';
+import AddonAccessDialog from './AddonAccessDialog';
 import { useAuth } from '../contexts/AuthContext';
 import { addonsToAdd, addonsToRemove, byCategory, isAdded } from '../utils/marketplace';
 
@@ -32,6 +34,8 @@ export default function AddonMarketplace() {
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
   const [dropTarget, setDropTarget] = useState<'org' | 'catalogue' | null>(null);
+  const [section, setSection] = useState<'addons' | 'usage'>('addons');
+  const [accessFor, setAccessFor] = useState<MarketplaceAddon | null>(null);
 
   const load = useCallback(async (orgId: number | null, quiet = false) => {
     try {
@@ -59,6 +63,7 @@ export default function AddonMarketplace() {
   }, [installing, load, organisationId]);
 
   const available = addons.filter((a) => a.status === 'available');
+  const attention = addons.filter((a) => a.status === 'needs_attention' || a.status === 'failed');
   const added = addons.filter((a) => a.status !== 'available');
   const nameOf = (id: string) => addons.find((a) => a.id === id)?.name || id;
 
@@ -141,7 +146,7 @@ export default function AddonMarketplace() {
         <div>
           <h2 className="flex items-center gap-2 text-xl font-semibold text-gray-900"><Puzzle className="h-5 w-5 text-primary-600" /> Add-on Marketplace</h2>
           <p className="mt-1 max-w-2xl text-sm text-gray-600">
-            Every organisation has the basic setup. Drag an add-on into <strong>Your organisation</strong> (or press <strong>Add</strong>) to switch it on for everyone in your organisation; it is set up and checked automatically. Add-ons are free for now.
+            Every organisation has the basic setup. Drag an add-on into <strong>Your organisation</strong> (or press <strong>Add</strong>) to switch it on for your organisation (you can limit it to some lecturers); it is set up and checked automatically. Add-ons are free for now.
           </p>
         </div>
         {view.organisations && (
@@ -162,8 +167,35 @@ export default function AddonMarketplace() {
       {notice && <p role="status" className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800 ring-1 ring-inset ring-emerald-200">{notice}</p>}
       {error && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800 ring-1 ring-inset ring-red-200">{error}</p>}
 
+      {view.addons !== null && (
+        <div role="tablist" aria-label="Marketplace sections" className="flex gap-1 border-b border-gray-200">
+          {([['addons', 'Add-ons'], ['usage', 'Usage']] as const).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              role="tab"
+              aria-selected={section === value}
+              onClick={() => setSection(value)}
+              className={`-mb-px border-b-2 px-3 py-2 text-sm font-medium ${section === value ? 'border-primary-600 text-primary-700' : 'border-transparent text-gray-500 hover:text-gray-700'}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Problems the health checks could not fix themselves. */}
+      {section === 'addons' && attention.length > 0 && (
+        <p role="status" className="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 ring-1 ring-inset ring-amber-200">
+          <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" />
+          <span>{attention.length === 1 ? `${attention[0].name} needs attention.` : `${attention.length} add-ons need attention: ${attention.map((a) => a.name).join(', ')}.`} The details are on each card below.</span>
+        </p>
+      )}
+
       {view.addons === null ? (
         <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 ring-1 ring-inset ring-amber-200">Choose the organisation whose add-ons you want to manage.</p>
+      ) : section === 'usage' ? (
+        <AddonUsagePanel organisationId={organisationId} />
       ) : (
         <div className="grid gap-5 lg:grid-cols-2">
           {/* Catalogue */}
@@ -254,6 +286,18 @@ export default function AddonMarketplace() {
                           </span>
                         </p>
                         {addon.config?.summary && addon.status !== 'installing' && <p className="mt-1 text-xs text-gray-600">{addon.config.summary}</p>}
+                        {(addon.status === 'active' || addon.status === 'needs_attention') && (
+                          <button type="button" onClick={() => setAccessFor(addon)} className="mt-1 inline-flex items-center gap-1 text-xs text-gray-600 hover:text-primary-700" aria-label={`Who can use ${addon.name}`}>
+                            <Users className="h-3.5 w-3.5" />
+                            {addon.access?.mode === 'selected'
+                              ? `Limited to ${[
+                                addon.access.department_ids.length ? `${addon.access.department_ids.length} department${addon.access.department_ids.length === 1 ? '' : 's'}` : null,
+                                addon.access.user_ids.length ? `${addon.access.user_ids.length} lecturer${addon.access.user_ids.length === 1 ? '' : 's'}` : null
+                              ].filter(Boolean).join(' and ') || 'management only'}`
+                              : 'All lecturers'}
+                            <span className="text-primary-700 underline-offset-2 hover:underline">· change</span>
+                          </button>
+                        )}
                         {problems.map((p) => <p key={p.id} className="mt-1 text-xs text-amber-800">{p.message}</p>)}
                         {fixes.map((p) => <p key={p.id} className="mt-1 flex items-start gap-1 text-xs text-emerald-700"><Wrench className="mt-0.5 h-3 w-3 flex-shrink-0" /> {p.message}</p>)}
                         {addon.checked_at && addon.status !== 'installing' && (
@@ -291,6 +335,20 @@ export default function AddonMarketplace() {
             </ul>
           </section>
         </div>
+      )}
+
+      {accessFor && (
+        <AddonAccessDialog
+          addon={accessFor}
+          organisationId={organisationId}
+          onClose={() => setAccessFor(null)}
+          onSaved={(next) => {
+            setView(next);
+            setAccessFor(null);
+            setNotice(`Saved who can use ${accessFor.name}.`);
+            refreshUserRef.current().catch(() => {});
+          }}
+        />
       )}
 
       {pending && view.addons && (

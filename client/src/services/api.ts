@@ -2819,6 +2819,27 @@ export interface AddonSetupInput {
   courses?: { id: number; level: MonitoringLevel }[];
 }
 
+/** Who may use an added add-on: everyone, or chosen departments and lecturers. */
+export interface AddonAccess {
+  mode: 'everyone' | 'selected';
+  department_ids: number[];
+  user_ids: number[];
+}
+
+export interface MarketplacePeople {
+  departments: { id: number; name: string }[];
+  lecturers: { id: number; name: string; department_id: number | null }[];
+}
+
+export interface MarketplaceUsage {
+  days: number;
+  since: string;
+  totals: { calls: number; errors: number; tokens: number; cost_usd: number };
+  by_feature: { feature: string; name: string; calls: number; errors: number; tokens: number; cost_usd: number }[];
+  by_user: { user_id: number | null; name: string; calls: number; cost_usd: number }[];
+  daily: { date: string; calls: number; cost_usd: number }[];
+}
+
 export interface MarketplaceAddon {
   id: string;
   name: string;
@@ -2831,6 +2852,7 @@ export interface MarketplaceAddon {
   setup_questions: AddonSetupQuestion[];
   course_plan: boolean;
   config: { answers: Record<string, string>; summary: string | null; applied_at: string | null } | null;
+  access?: AddonAccess | null;
   status: AddonStatus;
   installed_at: string | null;
   health: { ok: boolean; results: AddonHealthResult[] } | null;
@@ -2852,6 +2874,12 @@ export const marketplaceAPI = {
   // Suggested setup answers; ai: true asks the AI, from management's description of the organisation.
   suggest: (addonId: string, organisationId: number | null, body: { mode: 'add' | 'configure'; description?: string; ai?: boolean; current?: Record<string, string> }) =>
     api.post<AddonSetupSuggestion>(`/marketplace/${addonId}/suggest`, { organisation_id: organisationId ?? undefined, ...body }),
+  usage: (organisationId: number | null, days = 30) =>
+    api.get<MarketplaceUsage>('/marketplace/usage', { params: { days, ...(organisationId ? { organisation_id: organisationId } : {}) } }),
+  people: (organisationId: number | null) =>
+    api.get<MarketplacePeople>('/marketplace/people', { params: organisationId ? { organisation_id: organisationId } : undefined }),
+  setAccess: (addonId: string, organisationId: number | null, access: Pick<AddonAccess, 'mode'> & Partial<AddonAccess>) =>
+    api.post<MarketplaceView & { access: AddonAccess }>(`/marketplace/${addonId}/access`, { organisation_id: organisationId ?? undefined, access }),
   configure: (addonId: string, organisationId: number | null, setup: AddonSetupInput) =>
     api.post<MarketplaceView & { summary: string | null }>(`/marketplace/${addonId}/configure`, { organisation_id: organisationId ?? undefined, setup }),
   remove: (addonId: string, organisationId?: number | null) =>

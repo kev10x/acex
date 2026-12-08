@@ -100,3 +100,10 @@ const generateImprovementPlan = async ({
 };
 
 module.exports = { generateImprovementPlan, WHOLE_DOCUMENT };
+
+// Usage dashboard: AI calls made here count towards the "improvement_table" add-on.
+const { withFeature } = require('./aiUsageService');
+for (const name of ['generateImprovementPlan']) {
+  const fn = module.exports[name];
+  module.exports[name] = (...args) => withFeature('improvement_table', () => fn(...args));
+}

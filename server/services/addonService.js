@@ -86,7 +86,30 @@ const checkColumns = (table, columns) => async () => {
   }
 };
 
-const minutesAgo = (minutes) => new Date(Date.now() - minutes * 60 * 1000);
+
+/**
+ * A self-healing check: runs a healer from the revisions route (it knows which jobs are running),
+ * which releases interrupted work and retries failures once; what still fails needs attention.
+ */
+const healCheck = (id, healer, noun) => async ({ organisationId }) => {
+  const revisions = require('../routes/revisions');
+  const { released = 0, retried = 0, keeps_failing: failing = 0, last_error: lastError = null } = await revisions[healer](organisationId);
+  const count = (n) => `${n} ${n === 1 ? noun.one : noun.many}`;
+  if (failing) {
+    return {
+      id: `failing_${id}`,
+      ok: false,
+      message: `${count(failing)} failed again after an automatic retry${lastError ? ` (latest: "${String(lastError).slice(0, 160)}")` : ''}. Lecturers can retry them in the revision tracker; if this continues, check the AI settings.`
+    };
+  }
+  if (released || retried) {
+    const parts = [];
+    if (released) parts.push(`released ${count(released)} interrupted by a restart`);
+    if (retried) parts.push(`retried ${count(retried)} that had failed`);
+    return { id: `heal_${id}`, ok: true, fixed: true, message: `${parts.join(' and ').replace(/^./, (c) => c.toUpperCase())}.` };
+  }
+  return { id: `heal_${id}`, ok: true, message: `No failed ${noun.many}` };
+};
 
 // ---------------------------------------------------------------------------
 // The catalogue
@@ -159,22 +182,8 @@ const ADDONS = [
     checks: [
       ...AI_CHECKS,
       checkColumns('revision_submissions', ['check_type', 'status', 'error_message']),
-      // Self-healing: revisions left "processing" by an interrupted job are marked failed (they can be retried).
-      async ({ organisationId }) => {
-        const stuck = rowsOf(await query(
-          `SELECT rv.id FROM revision_submissions rv
-           JOIN revision_series rs ON rs.id = rv.series_id
-           JOIN users u ON u.id = rs.user_id
-           WHERE u.organisation_id = ? AND rv.status = 'processing' AND rv.uploaded_at < ?`,
-          [organisationId, minutesAgo(180)]
-        ));
-        if (!stuck.length) return { id: 'stuck_revisions', ok: true, message: 'No stuck revisions' };
-        for (const { id } of stuck) {
-          await query("UPDATE revision_submissions SET status = 'failed', error_message = ? WHERE id = ?",
-            ['Processing was interrupted. Use Retry to run it again.', id]);
-        }
-        return { id: 'stuck_revisions', ok: true, fixed: true, message: `Released ${stuck.length} revision${stuck.length === 1 ? '' : 's'} stuck in processing; they can now be retried.` };
-      }
+      // Self-healing: interrupted revisions are released, failed ones retried automatically once.
+      healCheck('revisions', 'healRevisions', { one: 'revision', many: 'revisions' })
     ]
   },
   {
@@ -196,25 +205,8 @@ const ADDONS = [
     checks: [
       ...AI_CHECKS,
       checkColumns('marking_results', ['improvement_plan']),
-      async ({ organisationId }) => {
-        // JSON text formatting differs by database, so match loosely and check each plan here.
-        const candidates = rowsOf(await query(
-          `SELECT mr.id, mr.improvement_plan FROM marking_results mr JOIN users u ON u.id = mr.user_id
-           WHERE u.organisation_id = ? AND mr.improvement_plan LIKE ?`,
-          [organisationId, '%generating%']
-        ));
-        const cutoff = minutesAgo(60).getTime();
-        const stuck = candidates.filter((row) => {
-          const plan = parseHealth(row.improvement_plan);
-          return plan?.status === 'generating' && (!plan.started_at || new Date(plan.started_at).getTime() < cutoff);
-        });
-        if (!stuck.length) return { id: 'stuck_plans', ok: true, message: 'No stuck tables' };
-        for (const { id } of stuck) {
-          await query('UPDATE marking_results SET improvement_plan = ? WHERE id = ?',
-            [JSON.stringify({ status: 'failed', error: 'Building the table was interrupted. Please try again.' }), id]);
-        }
-        return { id: 'stuck_plans', ok: true, fixed: true, message: `Released ${stuck.length} table${stuck.length === 1 ? '' : 's'} stuck while building; they can be rebuilt.` };
-      }
+      // Self-healing: interrupted tables are released, failed ones rebuilt automatically once.
+      healCheck('plans', 'healImprovementPlans', { one: 'improvement table', many: 'improvement tables' })
     ]
   },
   {
@@ -307,39 +299,140 @@ const cache = new Map();
 const invalidate = (organisationId) => cache.delete(Number(organisationId));
 
 const loadRows = async (organisationId) => rowsOf(await query(
-  'SELECT addon_id, status, installed_by, installed_at, updated_at, health_json, checked_at, config_json FROM organisation_addons WHERE organisation_id = ?',
+  'SELECT addon_id, status, installed_by, installed_at, updated_at, health_json, checked_at, config_json, access_json FROM organisation_addons WHERE organisation_id = ?',
   [organisationId]
 ));
 
+// Who may use an add-on: everyone in the organisation (default), or only chosen departments and
+// lecturers. Management and students are never limited (students reach features through their
+// lecturers' work; management oversees everything).
+const parseAccess = (value) => {
+  let raw = value;
+  if (typeof raw === 'string') { try { raw = JSON.parse(raw); } catch (e) { raw = null; } }
+  if (!raw || raw.mode !== 'selected') return { mode: 'everyone', department_ids: [], user_ids: [] };
+  const ids = (list) => [...new Set((Array.isArray(list) ? list : []).map((v) => Number.parseInt(v, 10)).filter(Number.isFinite))];
+  return { mode: 'selected', department_ids: ids(raw.department_ids), user_ids: ids(raw.user_ids) };
+};
+
+// Lecturers ('user' is an older name for the role) are the ones an add-on can be limited for.
+const isLimitedRole = (user) => ['lecturer', 'user', ''].includes(String(user?.role || '').toLowerCase());
+
+const accessAllows = (access, user) => {
+  if (!access || access.mode !== 'selected' || !isLimitedRole(user)) return true;
+  return access.user_ids.includes(Number(user?.id))
+    || (user?.department_id != null && access.department_ids.includes(Number(user.department_id)));
+};
+
 /**
- * Active add-on ids for an organisation, or null when everything is available (no organisation,
- * or an organisation from before the marketplace whose state has not been recorded yet).
+ * An organisation's add-on state: the active ids (null when everything is available: no
+ * organisation, or one from before the marketplace whose state is not recorded yet) and who may
+ * use each add-on.
  */
-const activeAddonIds = async (organisationId) => {
-  if (organisationId == null) return null;
+const organisationState = async (organisationId) => {
+  if (organisationId == null) return { ids: null, access: new Map() };
   const key = Number(organisationId);
   const cached = cache.get(key);
   if (cached && cached.expires > Date.now()) return cached.value;
-  let value = null;
+  let value = { ids: null, access: new Map() };
   try {
     const rows = await loadRows(key);
-    value = rows.length === 0 ? null : rows.filter((r) => r.addon_id !== CORE_MARKER && USABLE.has(r.status)).map((r) => r.addon_id);
+    if (rows.length) {
+      const usable = rows.filter((r) => r.addon_id !== CORE_MARKER && USABLE.has(r.status));
+      value = { ids: usable.map((r) => r.addon_id), access: new Map(usable.map((r) => [r.addon_id, parseAccess(r.access_json)])) };
+    }
   } catch (error) {
     // Table missing (server not migrated yet): behave as before the marketplace.
-    value = null;
   }
   cache.set(key, { value, expires: Date.now() + CACHE_MS });
   return value;
 };
+
+/** Active add-on ids for an organisation, or null when everything is available. */
+const activeAddonIds = async (organisationId) => (await organisationState(organisationId)).ids;
 
 const isAddonActive = async (organisationId, addonId) => {
   const active = await activeAddonIds(organisationId);
   return active === null || active.includes(addonId);
 };
 
+/**
+ * Whether a user may use an add-on: 'allowed', 'missing' (not added for the organisation) or
+ * 'restricted' (added, but only for other lecturers). The super admin always may.
+ */
+const addonAccess = async (user, addonId, organisationId = user?.organisation_id) => {
+  if (user?.is_super_admin === true) return 'allowed';
+  const state = await organisationState(organisationId);
+  if (state.ids === null) return 'allowed';
+  if (!state.ids.includes(addonId)) return 'missing';
+  return accessAllows(state.access.get(addonId), user) ? 'allowed' : 'restricted';
+};
+
 /** Whether a user may use an add-on (the super admin always may). */
 const addonAllowed = async (user, addonId, organisationId = user?.organisation_id) =>
-  user?.is_super_admin === true || isAddonActive(organisationId, addonId);
+  (await addonAccess(user, addonId, organisationId)) === 'allowed';
+
+/** The add-ons a user may use (null: everything, as for the super admin or legacy organisations). */
+const addonsForUser = async (user) => {
+  if (!user || user.is_super_admin === true) return null;
+  const state = await organisationState(user.organisation_id);
+  if (state.ids === null) return null;
+  return state.ids.filter((id) => accessAllows(state.access.get(id), user));
+};
+
+/** The error body when a user may not use an add-on. */
+const addonDeniedError = (addonId, reason) => {
+  if (reason !== 'restricted') return addonMissingError(addonId);
+  const addon = ADDON_BY_ID.get(addonId);
+  return {
+    error: `${addon ? `"${addon.name}"` : 'This feature'} is available only to selected lecturers in your organisation. Ask management for access.`,
+    addon: addonId,
+    restricted: true
+  };
+};
+
+/** Departments and lecturers of an organisation (for choosing who may use an add-on). */
+const organisationPeople = async (organisationId) => {
+  const departments = rowsOf(await query('SELECT id, name FROM departments WHERE organisation_id = ? ORDER BY name', [organisationId]))
+    .map((d) => ({ id: Number(d.id), name: d.name }));
+  const lecturers = rowsOf(await query(
+    `SELECT id, name, department_id FROM users WHERE organisation_id = ? AND role IN ('lecturer', 'user') ORDER BY name`,
+    [organisationId]
+  )).map((u) => ({ id: Number(u.id), name: u.name || `User ${u.id}`, department_id: u.department_id == null ? null : Number(u.department_id) }));
+  return { departments, lecturers };
+};
+
+/**
+ * Limit an add-on to chosen departments and lecturers of the organisation, or open it to everyone.
+ * Ids outside the organisation are dropped. Returns the stored access.
+ */
+const setAddonAccess = async ({ organisationId, addonId, access: input }) => {
+  if (!ADDON_BY_ID.has(addonId)) {
+    const error = new Error('Unknown add-on');
+    error.status = 404;
+    throw error;
+  }
+  const row = (await loadRows(organisationId)).find((r) => r.addon_id === addonId);
+  if (!row || !USABLE.has(row.status)) {
+    const error = new Error('Add this add-on first.');
+    error.status = 409;
+    throw error;
+  }
+  let access = parseAccess(input);
+  if (access.mode === 'selected') {
+    const people = await organisationPeople(organisationId);
+    const departments = new Set(people.departments.map((d) => d.id));
+    const staff = new Set(people.lecturers.map((u) => u.id));
+    access = {
+      mode: 'selected',
+      department_ids: access.department_ids.filter((id) => departments.has(id)),
+      user_ids: access.user_ids.filter((id) => staff.has(id))
+    };
+  }
+  await query('UPDATE organisation_addons SET access_json = ? WHERE organisation_id = ? AND addon_id = ?',
+    [access.mode === 'everyone' ? null : JSON.stringify(access), organisationId, addonId]);
+  invalidate(organisationId);
+  return access;
+};
 
 /** The error body for a feature whose add-on is not added. */
 const addonMissingError = (addonId) => {
@@ -440,6 +533,7 @@ const describeOrganisation = async (organisationId) => {
         setup_questions: setup.questionsOf(addon.id),
         course_plan: setup.hasCoursePlan(addon.id),
         config: status === 'available' ? null : publicConfig(row?.config_json),
+        access: status === 'available' ? null : parseAccess(row?.access_json),
         status,
         installed_at: row && status !== 'available' ? row.installed_at : null,
         health: status === 'available' ? null : parseHealth(row?.health_json),
@@ -634,7 +728,12 @@ module.exports = {
   ADDON_FOR_FEATURE,
   activeAddonIds,
   isAddonActive,
+  addonAccess,
   addonAllowed,
+  addonsForUser,
+  addonDeniedError,
+  setAddonAccess,
+  organisationPeople,
   addonMissingError,
   describeOrganisation,
   installAddon,
