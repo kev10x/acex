@@ -47,7 +47,7 @@ export default function AddonAccessDialog({ addon, organisationId, onClose, onSa
     try {
       const res = await marketplaceAPI.setAccess(addon.id, organisationId, mode === 'everyone'
         ? { mode: 'everyone' }
-        : { mode: 'selected', department_ids: [...departments], user_ids: [...lecturers] });
+        : { mode: 'selected', department_ids: Array.from(departments), user_ids: Array.from(lecturers) });
       onSaved(res.data);
     } catch (e) {
       setError(getApiErrorMessage(e, 'Could not save.'));

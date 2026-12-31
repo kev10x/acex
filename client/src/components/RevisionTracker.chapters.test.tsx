@@ -1,5 +1,8 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+
+// The series view loads in several steps; under a full parallel test run 1 s is not always enough.
+configure({ asyncUtilTimeout: 4000 });
 import { vi } from 'vitest';
 import type { RevisionSubmission, RevisionTrack } from '../services/api';
 

@@ -22,6 +22,7 @@ import { EditingComparisonPanel, EditingIssuesPanel } from './EditingIssuesPanel
 import ImprovementsTable from './ImprovementsTable';
 import DocumentChatWidget from './DocumentChatWidget';
 import DocumentPreviewPane, { type PreviewTarget } from './DocumentPreviewPane';
+import ChapterChecklistPanel from './ChapterChecklistPanel';
 import {
   revisionsApi,
   type RevisionChanges,
@@ -421,7 +422,7 @@ function RevisionCard({
   const editingComparison = isEditing ? (revision.comparison as unknown as EditingComparison | null) : null;
   const fullComparison = isEditing ? null : revision.comparison;
   const issues = revision.language_errors || [];
-  const [activeTab, setActiveTab] = useState<'scores' | 'improvements' | 'feedback' | 'comments' | 'comparison' | 'changes' | 'editing'>(isEditing ? 'editing' : 'scores');
+  const [activeTab, setActiveTab] = useState<'scores' | 'improvements' | 'feedback' | 'comments' | 'checklist' | 'comparison' | 'changes' | 'editing'>(isEditing ? 'editing' : 'scores');
   const hasComments = Boolean(revision.review_comments && revision.review_comments.length > 0);
   const tabs = isEditing
     ? ['editing', ...(revision.comparison || canCompare ? ['comparison'] : [])]
@@ -430,12 +431,14 @@ function RevisionCard({
       ...(hasAddon(user, 'improvement_table') ? ['improvements'] : []),
       'feedback',
       ...(hasComments ? ['comments'] : []),
+      ...(revision.chapter_assessment?.checklist ? ['checklist'] : []),
       ...(fullComparison || canCompare ? ['comparison'] : []),
       ...(fullComparison?.changes ? ['changes'] : [])
     ];
   const tabLabel: Record<string, string> = {
     improvements: 'Improvements to be made',
     comments: 'Detailed comments',
+    checklist: 'Chapter checklist',
     comparison: 'Vs. Previous',
     changes: 'Changes',
     editing: `Editing issues (${issues.length})`
@@ -533,6 +536,9 @@ function RevisionCard({
               <p className="text-sm text-gray-700 leading-relaxed whitespace-pre-wrap">
                 {revision.overall_feedback || 'No feedback available.'}
               </p>
+            )}
+            {activeTab === 'checklist' && revision.chapter_assessment && (
+              <ChapterChecklistPanel assessment={revision.chapter_assessment} onLocate={onPreview} />
             )}
             {activeTab === 'comments' && revision.review_comments && (
               <ReviewCommentsPanel comments={revision.review_comments} title={`Revision ${number}${revision.filename ? ` – ${revision.filename}` : ''}`} onLocate={onPreview} />

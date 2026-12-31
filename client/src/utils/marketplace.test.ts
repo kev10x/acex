@@ -3,6 +3,7 @@ import type { MarketplaceAddon } from '../services/api';
 
 const addon = (id: string, extra: Partial<MarketplaceAddon> = {}): MarketplaceAddon => ({
   id, name: id, category: 'Feedback', description: '', requires: [], required_by: [], setup_note: null,
+  ai_use: null, setup_questions: [], course_plan: false, config: null,
   status: 'available', installed_at: null, health: null, checked_at: null, ...extra
 });
 
@@ -22,7 +23,8 @@ describe('marketplace helpers', () => {
 
   it('lists what removing an add-on also removes, dependents first', () => {
     expect(addonsToRemove(catalogue, 'revision_tracker').map((a) => a.id)).toEqual(['editing_check', 'revision_tracker']);
-    expect(addonsToRemove(catalogue, 'assessment_generator').map((a) => a.id)).toEqual(['assessment_generator'], 'dependents not added are ignored');
+    // Dependents not added are ignored.
+    expect(addonsToRemove(catalogue, 'assessment_generator').map((a) => a.id)).toEqual(['assessment_generator']);
   });
 
   it('groups by category in order', () => {

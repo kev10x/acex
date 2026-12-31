@@ -1490,7 +1490,7 @@ const generateMarkingCore = async (assignmentText, rubric, documentType = null, 
     console.log('Simple criteria:', JSON.stringify(simpleCriteria, null, 2));
 
     const estimateTokens = (text) => Math.ceil((text?.length || 0) / 4);
-    const contextWindowTokens = selectedProvider === 'anthropic' ? 200000 : 128000;
+    const contextWindowTokens = aiConfig.getContextWindowTokens(selectedProvider);
     const requestMaxTokens = Math.min(config.maxTokens, 16000);
     // Combined video mode spends the budget on BOTH transcript text and frame images, unlike
     // the PDF mark_as_image path where images replace text entirely — reserve a rough per-image
@@ -2372,12 +2372,45 @@ JSON format (return ONLY this, no other text):
 
 // The result also records the document type used (detected when not given), so callers can add
 // type-specific output such as detailed review comments for a treatise or thesis.
+// Theses, treatises and dissertations too long for one request are read chapter by chapter against
+// a checklist built from the rubric; the marking then scores the evidence (see chapterMarkingService).
 const generateMarking = async (...args) => {
   let resolvedType = null;
   const coreArgs = args.slice(0, 12);
   while (coreArgs.length < 12) coreArgs.push(undefined);
+  const [text, rubric, givenType, , provider, , , images] = coreArgs;
+
+  let chapterAssessment = null;
+  const hasImages = Array.isArray(images) && images.length > 0;
+  if (!hasImages && typeof text === 'string' && text.length > 60000 && String(process.env.CHAPTER_MARKING || '').toLowerCase() !== 'off') {
+    try {
+      const chapterMarking = require('./chapterMarkingService');
+      // The type decides whether to read by chapter; detected once here and passed on.
+      const type = normalizeDocumentType(givenType || await detectDocumentType(text));
+      coreArgs[2] = type;
+      if (rubric?.rubric_type !== 'answer_key' && chapterMarking.shouldMarkByChapter(text, type, provider)) {
+        const outcome = await chapterMarking.assessByChapter({ text, rubric, documentType: type, provider });
+        if (outcome) {
+          coreArgs[0] = outcome.dossier;
+          chapterAssessment = outcome.assessment;
+        }
+      }
+    } catch (error) {
+      console.warn('Chapter-by-chapter marking failed; marking in a single pass:', error.message);
+      coreArgs[0] = text;
+      chapterAssessment = null;
+    }
+  }
+
   const result = await generateMarkingCore(...coreArgs, (type) => { resolvedType = type; });
-  if (result && typeof result === 'object' && !result.document_type && resolvedType) result.document_type = resolvedType;
+  if (result && typeof result === 'object') {
+    if (!result.document_type && resolvedType) result.document_type = resolvedType;
+    if (chapterAssessment) {
+      result.chapter_assessment = chapterAssessment;
+      // Language is checked on the full text elsewhere, not on the dossier the marking read.
+      result.language_errors = [];
+    }
+  }
   return result;
 };
 

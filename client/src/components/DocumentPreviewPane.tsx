@@ -110,7 +110,7 @@ export default function DocumentPreviewPane({ title, subtitle, load, target, onC
     const parts: React.ReactNode[] = [];
     let last = 0;
     let count = 0;
-    for (const match of loaded.text.matchAll(pattern)) {
+    for (const match of Array.from(loaded.text.matchAll(pattern))) {
       if (count >= MAX_MARKS) break;
       const index = match.index ?? 0;
       parts.push(loaded.text.slice(last, index));

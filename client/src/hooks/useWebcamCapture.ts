@@ -101,7 +101,7 @@ export function useWebcamCapture({ mode, active, token, dryRun = false, onStoppe
         recorder.stop();
       });
     }
-    await Promise.allSettled([...pendingRef.current]);
+    await Promise.allSettled(Array.from(pendingRef.current));
   }, []);
 
   const snapshot = useCallback((reason: 'interval' | 'flag') => {

@@ -69,6 +69,11 @@ const saveReviewComments = async (markingResultId, markingResult) => {
   if (comments && markingResultId) {
     await query('UPDATE marking_results SET review_comments = ? WHERE id = ?', [JSON.stringify(comments), markingResultId]);
   }
+  // Long theses marked chapter by chapter: which chapter met each rubric checklist item.
+  if (markingResult?.chapter_assessment && markingResultId) {
+    await query('UPDATE marking_results SET chapter_assessment = ? WHERE id = ?', [JSON.stringify(markingResult.chapter_assessment), markingResultId])
+      .catch((e) => console.warn('Could not save the chapter checklist (non-fatal):', e.message));
+  }
   return comments;
 };
 

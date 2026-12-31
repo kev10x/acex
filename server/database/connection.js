@@ -1048,6 +1048,22 @@ const initDatabase = async () => {
         if ((addonAccessCheck.rows?.[0]?.count || addonAccessCheck?.[0]?.count || 0) === 0) {
           await query(`ALTER TABLE organisation_addons ADD COLUMN access_json TEXT NULL`);
         }
+        // Chapter-by-chapter marking: the rubric as a checklist (saved per rubric content) and,
+        // per marking, which chapter met each checklist item
+        await query(`
+          CREATE TABLE IF NOT EXISTS rubric_checklists (
+            rubric_key VARCHAR(64) PRIMARY KEY,
+            checklist_json LONGTEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+          )
+        `);
+        const chapterAssessmentCheck = await query(`
+          SELECT COUNT(*) as count FROM information_schema.COLUMNS
+          WHERE table_schema = DATABASE() AND table_name = 'marking_results' AND column_name = 'chapter_assessment'
+        `);
+        if ((chapterAssessmentCheck.rows?.[0]?.count || chapterAssessmentCheck?.[0]?.count || 0) === 0) {
+          await query(`ALTER TABLE marking_results ADD COLUMN chapter_assessment LONGTEXT NULL`);
+        }
         // Reviewer name: author of a user's PDF annotations and Word comments
         const reviewerNameCheck = await query(`
           SELECT COUNT(*) as count FROM information_schema.COLUMNS
@@ -2960,6 +2976,15 @@ const initDatabase = async () => {
         await query(`ALTER TABLE organisation_addons ADD COLUMN IF NOT EXISTS config_json TEXT NULL`);
         await query(`ALTER TABLE organisation_addons ADD COLUMN IF NOT EXISTS access_json TEXT NULL`);
         await query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS reviewer_name VARCHAR(120) NULL`);
+        // Chapter-by-chapter marking (rubric checklists; per-marking chapter evidence)
+        await query(`
+          CREATE TABLE IF NOT EXISTS rubric_checklists (
+            rubric_key VARCHAR(64) PRIMARY KEY,
+            checklist_json TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+          )
+        `);
+        await query(`ALTER TABLE marking_results ADD COLUMN IF NOT EXISTS chapter_assessment TEXT NULL`);
         await query(`
           CREATE TABLE IF NOT EXISTS ai_usage_events (
             id BIGSERIAL PRIMARY KEY,
