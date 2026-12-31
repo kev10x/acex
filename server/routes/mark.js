@@ -25,6 +25,8 @@ const {
   isPdfDocument
 } = require('../services/documentExtractService');
 const { addCommentsToDocx } = require('../services/docxCommenter');
+// Author of annotations and comments: the marking lecturer's reviewer name.
+const { reviewerNameFor } = require('../services/reviewerService');
 const { generateMarking, parseMarkingResponsePayload, parseAiJsonResponse, detectMemo } = require('../services/markingService');
 const { createQuestionMarker } = require('../services/questionMarkingService');
 const { loadPersistedFrameImagesAsBase64 } = require('../services/videoProcessingService');
@@ -216,7 +218,7 @@ const renderMarkingOutput = async ({ markingWithId, markingResult, assignment, r
     }
     try {
       const commentedPath = getCommentedDocxPath(assignment.file_path);
-      await addCommentsToDocx(assignment.file_path, commentedPath, markingResult);
+      await addCommentsToDocx(assignment.file_path, commentedPath, markingResult, { author: await reviewerNameFor() });
       markingWithId.commented_docx_path = commentedPath;
     } catch (e) {
       console.error(`❌ Word comment insertion failed for assignment ${assignment.id}:`, e.message);
@@ -246,7 +248,7 @@ const renderMarkingOutput = async ({ markingWithId, markingResult, assignment, r
       }
 
       console.log('📄 Annotating PDF:', originalPath, '->', annotatedPath);
-      await annotatePdfWithIssues(originalPath, annotatedPath, issues);
+      await annotatePdfWithIssues(originalPath, annotatedPath, issues, { author: await reviewerNameFor() });
 
       if (fs.existsSync(annotatedPath)) {
         const stats = fs.statSync(annotatedPath);
@@ -899,7 +901,7 @@ router.post('/single', requireAuth, async (req, res) => {
         }
         try {
           const commentedPath = getCommentedDocxPath(assignment.file_path);
-          await addCommentsToDocx(assignment.file_path, commentedPath, markingResult);
+          await addCommentsToDocx(assignment.file_path, commentedPath, markingResult, { author: await reviewerNameFor() });
           markingWithId.commented_docx_path = commentedPath;
         } catch (e) {
           console.error('❌ Word comment insertion failed:', e.message);
@@ -928,7 +930,7 @@ router.post('/single', requireAuth, async (req, res) => {
           }
 
           console.log('📄 Annotating PDF:', originalPath, '->', annotatedPath);
-          await annotatePdfWithIssues(originalPath, annotatedPath, issues);
+          await annotatePdfWithIssues(originalPath, annotatedPath, issues, { author: await reviewerNameFor() });
 
           if (fs.existsSync(annotatedPath)) {
             const stats = fs.statSync(annotatedPath);

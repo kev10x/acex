@@ -2,6 +2,7 @@ import { PageHeader } from './ui';
 import React, { useState, useEffect, useRef } from 'react';
 import { Play, CheckCircle, AlertCircle, Loader, ChevronDown, ChevronUp, RefreshCw, Folder, X } from 'lucide-react';
 import { uploadAPI, rubricsAPI, markingAPI, batchesAPI, Assignment, Rubric, Batch, MarkingAssessmentType, MarkingOrder, MarkingOutputType } from '../services/api';
+import ReviewerNameField from './ReviewerNameField';
 import { DEFAULT_MARKING_LEVEL, EDUCATION_LEVEL_OPTIONS, normalizeEducationLevelValue } from '../constants/educationLevels';
 
 function StepTitle({ n, title, optional, hint }: { n: number; title: string; optional?: boolean; hint?: string }) {
@@ -816,6 +817,7 @@ const MarkingInterface: React.FC = () => {
                 </div>
               </div>
             </label>
+            {(outputType === 'annotate' || outputType === 'word_comments') && <ReviewerNameField className="pl-7" />}
             {selectedMixedDocumentTypes && (
               <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
                 Select only PDF files for PDF annotation, or only DOCX files for commented Word output. Mixed selections can use the assessment report.

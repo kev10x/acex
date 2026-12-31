@@ -120,6 +120,7 @@ apiRouter.use('/privacy', require('./routes/privacy'));
 apiRouter.use('/pptx-jobs', require('./routes/pptxJobs'));
 apiRouter.use('/revisions', optionalAuth, requireAddon('revision_tracker'), require('./routes/revisions'));
 apiRouter.use('/marketplace', require('./routes/marketplace'));
+apiRouter.use('/reviewer', require('./routes/reviewer'));
 apiRouter.use('/system', require('./routes/system'));
 apiRouter.use('/ai-diagnostics', require('./routes/aiDiagnostics'));
 apiRouter.get('/health', (req, res) => {

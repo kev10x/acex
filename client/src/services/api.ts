@@ -2773,6 +2773,18 @@ export interface RevisionSeriesListItem extends RevisionSeries {
   last_uploaded: string | null;
 }
 
+// Reviewer name: the author shown on PDF annotations and Word comments (default: the account name).
+export interface ReviewerName {
+  reviewer_name: string | null;
+  default_name: string;
+  effective: string;
+}
+
+export const reviewerAPI = {
+  get: () => api.get<ReviewerName & { success: boolean }>('/reviewer'),
+  set: (reviewerName: string | null) => api.post<ReviewerName & { success: boolean }>('/reviewer', { reviewer_name: reviewerName ?? '' })
+};
+
 // Add-on marketplace (organisation level; management, or the super admin for any organisation).
 export type AddonStatus = 'available' | 'installing' | 'active' | 'needs_attention' | 'failed';
 

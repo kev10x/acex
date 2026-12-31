@@ -138,7 +138,11 @@ test('an existing annotated PDF is rebuilt, with each edited comment on its quot
   const annotated = await PDFDocument.load(fs.readFileSync(path.join(dir, 'thesis.annotated.pdf')));
   const notes = annotated.getPages().map((page) => {
     const annots = page.node.lookup(PDFName.of('Annots'));
-    return annots ? annots.asArray().map((ref) => annotated.context.lookup(ref).lookup(PDFName.of('Contents')).decodeText()) : [];
+    // Each comment comes with a pop-up (no text of its own).
+    return annots ? annots.asArray()
+      .map((ref) => annotated.context.lookup(ref))
+      .filter((annot) => annot.lookup(PDFName.of('Subtype')).asString() !== '/Popup')
+      .map((annot) => annot.lookup(PDFName.of('Contents')).decodeText()) : [];
   });
   assert.ok(notes[1].includes('Comment 1: Cite a source for this figure.'));
   assert.ok(!notes[0].includes('Comment 1: Cite a source for this figure.'));
