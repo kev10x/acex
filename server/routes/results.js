@@ -2042,7 +2042,7 @@ When answering in-scope questions:
 
     const aiResult = await aiService.createCompletionWithRetry({
       provider: config.provider || 'openai',
-      model: config.model || 'gpt-5-mini',
+      model: config.model,
       messages: [{ role: 'system', content: systemPrompt }, ...messages],
       temperature: 0.5,
       maxTokens: 800
