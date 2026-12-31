@@ -26,12 +26,12 @@ test('without settings, the models are the previous defaults', () => {
   const config = loadWith({});
   assert.equal(config.getConfig('assignment', 'openai').model, 'gpt-5-mini');
   assert.equal(config.getConfig('treatise', 'openai').model, 'gpt-5.2');
-  assert.equal(config.getConfig('exam', 'anthropic').model, 'claude-opus-4-8');
-  assert.equal(config.getConfig('assignment', 'anthropic').model, 'claude-sonnet-4-6');
-  assert.equal(config.getTaskConfig('classification', 'anthropic').model, 'claude-haiku-4-5-20251001');
+  assert.equal(config.getConfig('exam', 'anthropic').model, 'claude-opus-5-5');
+  assert.equal(config.getConfig('assignment', 'anthropic').model, 'claude-sonnet-5-5');
+  assert.equal(config.getTaskConfig('classification', 'anthropic').model, 'claude-haiku-5-5');
   assert.equal(config.getTaskConfig('documentChat', 'openai').model, 'gpt-5.2');
   assert.equal(config.getTaskConfig('anchorExtraction', 'openai').model, 'gpt-4o-mini');
-  assert.equal(config.getTaskConfig('visionOCR', 'anthropic').model, 'claude-haiku-4-5-20251001', 'image text now has a Claude model too');
+  assert.equal(config.getTaskConfig('visionOCR', 'anthropic').model, 'claude-haiku-5-5', 'image text now has a Claude model too');
 });
 
 test('tier, document-type and task settings override in that order', () => {

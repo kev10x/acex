@@ -25,7 +25,7 @@ const envInt = (name, fallback) => {
 // ---------------------------------------------------------------------------
 const DEFAULT_TIER_MODELS = {
   openai: { large: 'gpt-5.2', small: 'gpt-5-mini', fast: 'gpt-4o-mini' },
-  anthropic: { large: 'claude-opus-4-8', small: 'claude-sonnet-4-6', fast: 'claude-haiku-4-5-20251001' }
+  anthropic: { large: 'claude-opus-5-5', small: 'claude-sonnet-5-5', fast: 'claude-haiku-5-5' }
 };
 
 const envModel = (name) => {
