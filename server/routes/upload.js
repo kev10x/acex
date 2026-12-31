@@ -32,7 +32,7 @@ router.get('/test', (req, res) => {
   res.json({ 
     message: 'Upload endpoint is working',
     uploadDir: uploadDir,
-    maxFileSize: process.env.MAX_FILE_SIZE || '10MB',
+    maxFileSize: formatSize(MAX_DOCUMENT_BYTES),
     timestamp: new Date().toISOString()
   });
 });
@@ -55,8 +55,8 @@ router.get('/health', (req, res) => {
       uploadDir: uploadDir,
       uploadDirExists: uploadDirExists,
       uploadDirWritable: uploadDirWritable,
-      maxFileSize: process.env.MAX_FILE_SIZE || '10MB',
-      maxZipSize: process.env.MAX_ZIP_SIZE || '100MB'
+      maxFileSize: formatSize(MAX_DOCUMENT_BYTES),
+      maxZipSize: formatSize(MAX_ZIP_BYTES)
     });
   } catch (error) {
     res.status(500).json({
@@ -115,12 +115,38 @@ const zipFileFilter = (req, file, cb) => {
   }
 };
 
+// Upload size limits from .env: plain bytes or with a unit ("50MB", "1GB"). parseInt alone read
+// "10MB" as 10 bytes.
+const MB = 1024 * 1024;
+const parseSize = (value, fallback) => {
+  const match = /^\s*(\d+(?:\.\d+)?)\s*(b|kb|mb|gb)?\s*$/i.exec(String(value ?? ''));
+  if (!match) return fallback;
+  const units = { b: 1, kb: 1024, mb: MB, gb: 1024 * MB };
+  const bytes = Math.round(Number(match[1]) * units[(match[2] || 'b').toLowerCase()]);
+  return bytes >= 1024 ? bytes : fallback;
+};
+const formatSize = (bytes) => (bytes >= 1024 * MB ? `${(bytes / (1024 * MB)).toFixed(1)} GB` : bytes >= MB ? `${Math.round(bytes / MB)} MB` : `${Math.round(bytes / 1024)} KB`);
+// Documents: 50 MB by default (theses with figures and scans are often over 10 MB).
+const MAX_DOCUMENT_BYTES = parseSize(process.env.MAX_FILE_SIZE, 50 * MB);
+const MAX_MEDIA_BYTES = parseSize(process.env.MAX_MEDIA_FILE_SIZE, 500 * MB);
+const MAX_ZIP_BYTES = parseSize(process.env.MAX_ZIP_SIZE, 100 * MB);
+
+// A rejected upload (too large, wrong type) gets a clear message instead of "Something went wrong".
+const withUploadErrors = (middleware, maxBytes) => (req, res, next) => middleware(req, res, (err) => {
+  if (!err) return next();
+  if (err.code === 'LIMIT_FILE_SIZE') {
+    return res.status(413).json({ error: `This file is larger than the ${formatSize(maxBytes)} upload limit. Compress the PDF (for example, reduce image quality) or ask your administrator to raise MAX_FILE_SIZE.` });
+  }
+  if (err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE') {
+    return res.status(400).json({ error: 'Too many files in one upload. Upload at most 10 at a time.' });
+  }
+  return res.status(400).json({ error: err.message || 'The upload was rejected.' });
+});
+
 const upload = multer({
   storage,
   fileFilter,
-  limits: {
-    fileSize: parseInt(process.env.MAX_FILE_SIZE) || 10 * 1024 * 1024 // 10MB default
-  }
+  limits: { fileSize: MAX_DOCUMENT_BYTES }
 });
 
 // Video/audio presentations are far larger than PDFs, so /single gets a much higher ceiling
@@ -128,7 +154,7 @@ const uploadSingle = multer({
   storage,
   fileFilter: singleUploadFileFilter,
   limits: {
-    fileSize: parseInt(process.env.MAX_MEDIA_FILE_SIZE) || 500 * 1024 * 1024 // 500MB default
+    fileSize: MAX_MEDIA_BYTES // 500 MB by default
   }
 });
 
@@ -137,12 +163,12 @@ const uploadZip = multer({
   storage,
   fileFilter: zipFileFilter,
   limits: {
-    fileSize: parseInt(process.env.MAX_ZIP_SIZE) || 100 * 1024 * 1024
+    fileSize: MAX_ZIP_BYTES
   }
 });
 
 // Upload single assignment document (or video/audio presentation)
-router.post('/single', requireAuth, uploadSingle.single('pdf'), async (req, res) => {
+router.post('/single', requireAuth, withUploadErrors(uploadSingle.single('pdf'), MAX_MEDIA_BYTES), async (req, res) => {
   try {
     console.log('Upload request received:', {
       hasFile: !!req.file,
@@ -280,7 +306,7 @@ router.post('/single', requireAuth, uploadSingle.single('pdf'), async (req, res)
 });
 
 // Upload multiple assignment documents
-router.post('/multiple', requireAuth, upload.array('pdfs', 10), async (req, res) => {
+router.post('/multiple', requireAuth, withUploadErrors(upload.array('pdfs', 10), MAX_DOCUMENT_BYTES), async (req, res) => {
   try {
     if (!req.files || req.files.length === 0) {
       return res.status(400).json({ error: 'No assignment files uploaded' });
@@ -345,7 +371,7 @@ router.post('/multiple', requireAuth, upload.array('pdfs', 10), async (req, res)
 });
 
 // Upload ZIP of assignment documents
-router.post('/zip', requireAuth, uploadZip.single('zip'), async (req, res) => {
+router.post('/zip', requireAuth, withUploadErrors(uploadZip.single('zip'), MAX_ZIP_BYTES), async (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ error: 'No ZIP file uploaded' });
