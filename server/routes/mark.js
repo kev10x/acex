@@ -1542,10 +1542,10 @@ const tidyMarkingJobs = async () => {
   markingJobsTidied = true;
   try {
     await query(
-      "UPDATE marking_jobs SET status = 'failed', error_message = ? WHERE status = 'processing' AND created_at < ?",
+      "UPDATE marking_background_jobs SET status = 'failed', error_message = ? WHERE status = 'processing' AND created_at < ?",
       ['Marking was interrupted because the server restarted. Please mark it again.', PROCESS_STARTED_AT]
     );
-    await query('DELETE FROM marking_jobs WHERE created_at < ?', [new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)]);
+    await query('DELETE FROM marking_background_jobs WHERE created_at < ?', [new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)]);
   } catch (error) {
     console.warn('Could not tidy marking jobs:', error.message);
   }
@@ -1571,7 +1571,7 @@ const runMarkingJob = async ({ id, kind, body, user }) => {
     // Cancelling sets a flag in the database; the handler sees it as a client that went away.
     const cancelWatch = setInterval(async () => {
       try {
-        const row = jobRows(await query('SELECT cancel_requested FROM marking_jobs WHERE id = ?', [id]))[0];
+        const row = jobRows(await query('SELECT cancel_requested FROM marking_background_jobs WHERE id = ?', [id]))[0];
         if (row && (row.cancel_requested === true || Number(row.cancel_requested) === 1)) {
           jobRequest.aborted = true;
           jobRequest.socket.destroyed = true;
@@ -1592,7 +1592,7 @@ const runMarkingJob = async ({ id, kind, body, user }) => {
   const errorMessage = status === 'completed' ? null : String(payload?.error || payload?.message || 'Marking failed').slice(0, 2000);
   try {
     await query(
-      'UPDATE marking_jobs SET status = ?, http_status = ?, response_json = ?, error_message = ? WHERE id = ?',
+      'UPDATE marking_background_jobs SET status = ?, http_status = ?, response_json = ?, error_message = ? WHERE id = ?',
       [status, statusCode, JSON.stringify(payload ?? null), errorMessage, id]
     );
   } catch (error) {
@@ -1608,7 +1608,7 @@ router.post('/jobs', requireAuth, async (req, res) => {
     if (!MARKING_JOB_ROUTES[kind]) return res.status(400).json({ error: 'kind must be "single" or "multiple"' });
     const id = uuidv4();
     await query(
-      'INSERT INTO marking_jobs (id, user_id, kind, status, cancel_requested) VALUES (?, ?, ?, ?, ?)',
+      'INSERT INTO marking_background_jobs (id, user_id, kind, status, cancel_requested) VALUES (?, ?, ?, ?, ?)',
       [id, req.user.id, kind, 'processing', isMySQLDb() ? 0 : false]
     );
     const promise = runMarkingJob({ id, kind, body, user: req.user })
@@ -1627,7 +1627,7 @@ router.get('/jobs/:id', requireAuth, async (req, res) => {
   try {
     await tidyMarkingJobs();
     const row = jobRows(await query(
-      'SELECT id, kind, status, http_status, response_json, error_message, created_at, updated_at FROM marking_jobs WHERE id = ? AND user_id = ?',
+      'SELECT id, kind, status, http_status, response_json, error_message, created_at, updated_at FROM marking_background_jobs WHERE id = ? AND user_id = ?',
       [String(req.params.id).slice(0, 36), req.user.id]
     ))[0];
     if (!row) return res.status(404).json({ error: 'Marking job not found' });
@@ -1655,7 +1655,7 @@ router.get('/jobs/:id', requireAuth, async (req, res) => {
 router.post('/jobs/:id/cancel', requireAuth, async (req, res) => {
   try {
     await query(
-      "UPDATE marking_jobs SET cancel_requested = ? WHERE id = ? AND user_id = ? AND status = 'processing'",
+      "UPDATE marking_background_jobs SET cancel_requested = ? WHERE id = ? AND user_id = ? AND status = 'processing'",
       [isMySQLDb() ? 1 : true, String(req.params.id).slice(0, 36), req.user.id]
     );
     res.status(202).json({ success: true });

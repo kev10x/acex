@@ -20,22 +20,22 @@ function setup(handler) {
   const query = async (sql, params = []) => {
     const q = sql.replace(/\s+/g, ' ').trim();
     statements.push(q);
-    if (q.startsWith('INSERT INTO marking_jobs')) {
+    if (q.startsWith('INSERT INTO marking_background_jobs')) {
       const [id, userId, kind, status] = params;
       jobs.set(id, { id, user_id: userId, kind, status, cancel_requested: 0, created_at: new Date() });
       return { rows: [] };
     }
-    if (q.startsWith('UPDATE marking_jobs SET status = ?, http_status')) {
+    if (q.startsWith('UPDATE marking_background_jobs SET status = ?, http_status')) {
       const [status, httpStatus, responseJson, errorMessage, id] = params;
       Object.assign(jobs.get(id), { status, http_status: httpStatus, response_json: responseJson, error_message: errorMessage });
       return { rows: [] };
     }
-    if (q.startsWith('UPDATE marking_jobs SET cancel_requested')) {
+    if (q.startsWith('UPDATE marking_background_jobs SET cancel_requested')) {
       const job = jobs.get(params[1]);
       if (job && job.user_id === params[2] && job.status === 'processing') job.cancel_requested = 1;
       return { rows: [] };
     }
-    if (q.startsWith('SELECT cancel_requested FROM marking_jobs')) return { rows: jobs.has(params[0]) ? [jobs.get(params[0])] : [] };
+    if (q.startsWith('SELECT cancel_requested FROM marking_background_jobs')) return { rows: jobs.has(params[0]) ? [jobs.get(params[0])] : [] };
     if (q.startsWith('SELECT id, kind, status')) {
       const job = jobs.get(params[0]);
       return { rows: job && job.user_id === params[1] ? [job] : [] };
@@ -121,5 +121,5 @@ test('jobs left processing by an earlier server process are marked as interrupte
   const { app, statements, restore } = setup(async (_req, res) => res.json({ success: true }));
   t.after(restore);
   await request(app).post('/mark/jobs').send({ kind: 'single' });
-  assert.ok(statements.some((s) => s.startsWith("UPDATE marking_jobs SET status = 'failed', error_message = ? WHERE status = 'processing' AND created_at < ?")));
+  assert.ok(statements.some((s) => s.startsWith("UPDATE marking_background_jobs SET status = 'failed', error_message = ? WHERE status = 'processing' AND created_at < ?")));
 });
