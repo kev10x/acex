@@ -46,6 +46,8 @@ test('the fallback guess', () => {
 test('OpenAI reasoning models always get room for hidden reasoning', () => {
   assert.equal(openAICompletionTokenLimit('gpt-5-mini', 150), 6000);
   assert.equal(openAICompletionTokenLimit('gpt-5.2', 32000), 32000);
+  assert.equal(openAICompletionTokenLimit('gpt-6-luna', 150), 6000, 'gpt-6 models reason too');
+  assert.equal(openAICompletionTokenLimit('gpt-6.2-sol', 150), 6000);
   assert.equal(openAICompletionTokenLimit('o3-mini', 200), 6000);
   assert.equal(openAICompletionTokenLimit('gpt-4o-mini', 250), 250, 'non-reasoning models keep their limit');
   assert.equal(openAICompletionTokenLimit('gpt-4.1', 800), 800);

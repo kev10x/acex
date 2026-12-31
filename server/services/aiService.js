@@ -8,12 +8,12 @@ const OpenAI = require('openai');
 const Anthropic = require('@anthropic-ai/sdk');
 const aiConfig = require('../config/ai-config');
 
-// OpenAI reasoning models (gpt-5*, o1/o3/o4) spend part of max_completion_tokens on hidden
+// OpenAI reasoning models (gpt-5* and later, o1/o3/o4) spend part of max_completion_tokens on hidden
 // reasoning; a small limit (e.g. 150 for a one-line JSON answer) is used up before any text,
 // leaving an empty reply. Give them room: only the tokens actually used are billed.
 const OPENAI_REASONING_MIN_TOKENS = 6000;
 function openAICompletionTokenLimit(model, maxTokens) {
-  const isReasoningModel = /^(gpt-5|o[134])(\b|[-.])/i.test(String(model || ''));
+  const isReasoningModel = /^(gpt-[5-9]|o[134])(\b|[-.])/i.test(String(model || ''));
   if (!isReasoningModel) return maxTokens;
   return Math.max(Number(maxTokens) || 0, OPENAI_REASONING_MIN_TOKENS);
 }
@@ -138,7 +138,7 @@ class AIService {
     }
 
     // Some models (e.g. GPT-5.x) only support temperature = 1; omit or use 1 to avoid API error
-    const safeTemperature = /gpt-5/i.test(model) ? 1 : temperature;
+    const safeTemperature = /gpt-[5-9]/i.test(model) ? 1 : temperature;
 
     const completionParams = {
       model,
@@ -154,7 +154,7 @@ class AIService {
     if (response_format) completionParams.response_format = response_format;
 
     // Add seed for reproducibility (OpenAI GPT-4, GPT-5 and newer models support this)
-    if (seed !== null && (model.includes('gpt-4') || model.includes('gpt-5') || model.includes('gpt-3.5'))) {
+    if (seed !== null && /gpt-(3\.5|[4-9])/.test(model)) {
       completionParams.seed = seed;
     }
 

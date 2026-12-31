@@ -214,7 +214,7 @@ test('buildPptx uses OpenAI Responses code interpreter when selected', async () 
     assert.equal(fileCreateCalls[0].purpose, 'assistants');
     assert.equal(responseCreateCalls.length, 1);
     const request = responseCreateCalls[0];
-    assert.equal(request.model, 'gpt-5.2');
+    assert.equal(request.model, 'gpt-6.2-sol');
     assert.equal(request.max_output_tokens, 16000);
     assert.equal(request.tools[0].type, 'code_interpreter');
     assert.deepEqual(request.tools[0].container.file_ids, ['file-openai-template']);

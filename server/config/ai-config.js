@@ -24,7 +24,7 @@ const envInt = (name, fallback) => {
 //   fast:  quick helper calls (classification, note placement, image text)
 // ---------------------------------------------------------------------------
 const DEFAULT_TIER_MODELS = {
-  openai: { large: 'gpt-5.2', small: 'gpt-5-mini', fast: 'gpt-4o-mini' },
+  openai: { large: 'gpt-6.2-sol', small: 'gpt-6-luna', fast: 'gpt-6-luna' },
   anthropic: { large: 'claude-opus-5-5', small: 'claude-sonnet-5-5', fast: 'claude-haiku-5-5' }
 };
 
@@ -85,7 +85,7 @@ module.exports = {
     default: envInt('MARKING_DEFAULT_MAX_CHARS', 60000)
   },
 
-  // OpenAI API settings (GPT-5.2 / GPT-5 mini; fallback to gpt-4o if your account lacks GPT-5)
+  // OpenAI API settings (models: the tiers above, e.g. gpt-6.2-sol / gpt-6-luna)
   openai: {
     // Per document type; see "Model selection" above to change them.
     models: modelsFor('openai'),
