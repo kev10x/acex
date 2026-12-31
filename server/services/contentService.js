@@ -17,14 +17,15 @@ const IMAGE_CONCURRENCY = 3;
 const XAI_TTS_ENDPOINT = 'https://api.x.ai/v1/tts';
 const XAI_TTS_DEFAULT_VOICE = 'eve';
 const XAI_TTS_MAX_CHARS = 15000;
-const TTS_TRANSLATION_MODEL = process.env.TTS_TRANSLATION_MODEL || 'gpt-4o-mini';
+// Unset model settings follow the OpenAI tiers in config/ai-config.js (OPENAI_MODEL_FAST, ...).
+const TTS_TRANSLATION_MODEL = process.env.TTS_TRANSLATION_MODEL || aiConfig.getTierModel('openai', 'fast');
 const RESILIENT_CHUNK_SIZE = Math.max(2, Number.parseInt(process.env.CONTENT_RESILIENT_CHUNK_SIZE || '8', 10) || 8);
 const RESILIENT_CHUNK_THRESHOLD = Math.max(8, Number.parseInt(process.env.CONTENT_RESILIENT_CHUNK_THRESHOLD || '18', 10) || 18);
 const RESILIENT_CHUNK_MAX_RETRIES = Math.max(1, Number.parseInt(process.env.CONTENT_RESILIENT_CHUNK_MAX_RETRIES || '3', 10) || 3);
 const RESILIENT_INTER_BATCH_DELAY_MS = Math.max(0, Number.parseInt(process.env.CONTENT_RESILIENT_INTER_BATCH_DELAY_MS || '700', 10) || 700);
 const RESILIENT_IMAGE_RETRIES = Math.max(1, Number.parseInt(process.env.CONTENT_IMAGE_RETRIES || '3', 10) || 3);
 const RESILIENT_IMAGE_RETRY_DELAY_MS = Math.max(150, Number.parseInt(process.env.CONTENT_IMAGE_RETRY_DELAY_MS || '450', 10) || 450);
-const CONTENT_TEXT_BEAUTIFY_MODEL = process.env.CONTENT_TEXT_BEAUTIFY_MODEL || 'gpt-4o-mini';
+const CONTENT_TEXT_BEAUTIFY_MODEL = process.env.CONTENT_TEXT_BEAUTIFY_MODEL || aiConfig.getTierModel('openai', 'fast');
 const CONTENT_TEXT_BEAUTIFY_MAX_TOKENS = Math.max(400, Number.parseInt(process.env.CONTENT_TEXT_BEAUTIFY_MAX_TOKENS || '1400', 10) || 1400);
 const CONTENT_TEXT_BEAUTIFY_CONCURRENCY = Math.max(1, Math.min(4, Number.parseInt(process.env.CONTENT_TEXT_BEAUTIFY_CONCURRENCY || '2', 10) || 2));
 
@@ -674,8 +675,8 @@ Rules: heading must be a complete sentence (message, not just a topic). support 
     { role: 'system', content: 'You are an expert educator and academic writer. Produce rigorous, clear instructional content and respond only with valid JSON, no markdown.' },
     { role: 'user', content: prompt },
   ];
-  const fallbackModel = process.env.CONTENT_GENERATION_FALLBACK_MODEL || 'gpt-5-mini';
-  const nonReasoningFallbackModel = process.env.CONTENT_GENERATION_NON_REASONING_MODEL || 'gpt-4o-mini';
+  const fallbackModel = process.env.CONTENT_GENERATION_FALLBACK_MODEL || aiConfig.getTierModel('openai', 'small');
+  const nonReasoningFallbackModel = process.env.CONTENT_GENERATION_NON_REASONING_MODEL || aiConfig.getTierModel('openai', 'fast');
   const boostedMaxTokens = Math.max(config.maxTokens || 0, 12000);
   const attemptConfigs = [
     {
