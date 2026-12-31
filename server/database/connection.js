@@ -1075,9 +1075,10 @@ const initDatabase = async () => {
           )
         `);
 
-        // Background marking jobs (marking takes longer than the web proxy waits)
+        // Background marking jobs (marking takes longer than the web proxy waits). Its own table:
+        // marking_jobs belongs to OpenAI batch marking.
         await query(`
-          CREATE TABLE IF NOT EXISTS marking_jobs (
+          CREATE TABLE IF NOT EXISTS marking_background_jobs (
             id VARCHAR(36) PRIMARY KEY,
             user_id INT NOT NULL,
             kind VARCHAR(20) NOT NULL,
@@ -1088,7 +1089,7 @@ const initDatabase = async () => {
             cancel_requested TINYINT(1) NOT NULL DEFAULT 0,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-            INDEX idx_marking_jobs_user (user_id, created_at)
+            INDEX idx_marking_background_jobs_user (user_id, created_at)
           )
         `);
 
@@ -2977,9 +2978,10 @@ const initDatabase = async () => {
         `);
         await query(`CREATE INDEX IF NOT EXISTS idx_ai_usage_org_created ON ai_usage_events(organisation_id, created_at)`);
 
-        // Background marking jobs (marking takes longer than the web proxy waits)
+        // Background marking jobs (marking takes longer than the web proxy waits). Its own table:
+        // marking_jobs belongs to OpenAI batch marking.
         await query(`
-          CREATE TABLE IF NOT EXISTS marking_jobs (
+          CREATE TABLE IF NOT EXISTS marking_background_jobs (
             id VARCHAR(36) PRIMARY KEY,
             user_id INTEGER NOT NULL,
             kind VARCHAR(20) NOT NULL,
@@ -2992,7 +2994,7 @@ const initDatabase = async () => {
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
           )
         `);
-        await query(`CREATE INDEX IF NOT EXISTS idx_marking_jobs_user ON marking_jobs (user_id, created_at)`);
+        await query(`CREATE INDEX IF NOT EXISTS idx_marking_background_jobs_user ON marking_background_jobs (user_id, created_at)`);
         // Detailed review comments (treatise, thesis, dissertation)
         await query(`ALTER TABLE marking_results ADD COLUMN IF NOT EXISTS review_comments JSONB`);
         // Revision tracker: "Improvements to be made" table
