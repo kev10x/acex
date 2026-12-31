@@ -64,7 +64,21 @@ const modelsFor = (provider) => Object.fromEntries(
   Object.entries(DOC_TYPE_TIERS[provider]).map(([docType, tier]) => [docType, docTypeModel(provider, docType, tier)])
 );
 
+// Document types marked with another type's settings.
+const DOCUMENT_TYPE_ALIASES = { thesis: 'treatise', dissertation: 'treatise', mini_dissertation: 'treatise' };
+
+// How many tokens one request can hold (prompt and reply). Raise it in .env when the configured
+// model accepts more: a too-high value makes long requests fail.
+const CONTEXT_WINDOW_DEFAULTS = { openai: 128000, anthropic: 200000, ollama: 128000 };
+
 module.exports = {
+  // Tokens one request can hold for a provider (OPENAI_CONTEXT_TOKENS, ANTHROPIC_CONTEXT_TOKENS).
+  getContextWindowTokens: (provider) => {
+    const name = String(provider || 'openai').toLowerCase();
+    const configured = Number.parseInt(process.env[`${name.toUpperCase()}_CONTEXT_TOKENS`] || '', 10);
+    return Number.isFinite(configured) && configured >= 8000 ? configured : (CONTEXT_WINDOW_DEFAULTS[name] || 128000);
+  },
+
   // Default AI provider: 'openai', 'anthropic', or 'ollama'
   // Can be overridden via AI_PROVIDER environment variable
   defaultProvider: process.env.AI_PROVIDER || 'openai',
@@ -218,6 +232,18 @@ module.exports = {
       ollama: { model: process.env.OLLAMA_MODEL || 'llama3.2', maxTokens: 4000, temperature: 0.1 }
     },
     // "Improvements to be made" table for a marked revision (one call).
+    // Chapter-by-chapter marking of long research documents: the rubric as a checklist (once per
+    // rubric) and each chapter read against it.
+    rubricChecklist: {
+      openai: { model: taskModel('openai', 'rubricChecklist', 'large'), maxTokens: 12000, temperature: 0.2 },
+      anthropic: { model: taskModel('anthropic', 'rubricChecklist', 'large'), maxTokens: 6000, temperature: 0.2 },
+      ollama: { model: process.env.OLLAMA_MODEL || 'llama3.2', maxTokens: 4000, temperature: 0.2 }
+    },
+    chapterAssessment: {
+      openai: { model: taskModel('openai', 'chapterAssessment', 'large'), maxTokens: 12000, temperature: 0.2 },
+      anthropic: { model: taskModel('anthropic', 'chapterAssessment', 'large'), maxTokens: 6000, temperature: 0.2 },
+      ollama: { model: process.env.OLLAMA_MODEL || 'llama3.2', maxTokens: 4000, temperature: 0.2 }
+    },
     addonSetup: {
       openai: { model: taskModel('openai', 'addonSetup', 'small'), maxTokens: 6000, temperature: 0.2 },
       anthropic: { model: taskModel('anthropic', 'addonSetup', 'small'), maxTokens: 3000, temperature: 0.2 },
@@ -262,6 +288,8 @@ module.exports = {
   // Get configuration for a specific document type and provider
   getConfig: function(documentType = 'default', provider = null) {
     const selectedProvider = provider || this.defaultProvider;
+    // A doctoral thesis or a dissertation is marked like a treatise (length limit, model, tokens).
+    documentType = DOCUMENT_TYPE_ALIASES[documentType] || documentType;
     const providerConfig = this[selectedProvider];
     
     if (!providerConfig) {

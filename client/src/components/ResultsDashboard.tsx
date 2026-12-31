@@ -22,6 +22,7 @@ import EditableFeedback from './EditableFeedback';
 import DocumentChatWidget from './DocumentChatWidget';
 import DocumentPreviewPane, { type PreviewTarget } from './DocumentPreviewPane';
 import ReviewerNameField from './ReviewerNameField';
+import ChapterChecklistPanel from './ChapterChecklistPanel';
 
 type GroupByOption = 'none' | 'rubric' | 'date' | 'folder';
 
@@ -2126,6 +2127,10 @@ const ResultsDashboard: React.FC = () => {
                       ))}
                     </div>
                   </div>
+                )}
+
+                {selectedResult.chapter_assessment && Array.isArray(selectedResult.chapter_assessment.checklist) && (
+                  <ChapterChecklistPanel assessment={selectedResult.chapter_assessment} onLocate={openPreview} />
                 )}
 
                 {((Array.isArray(selectedResult.review_comments) && selectedResult.review_comments.length > 0) || canModerate) && (

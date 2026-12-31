@@ -415,6 +415,10 @@ async function runFullMarking({ series, seriesId, revisionNumber, trackId = null
   if (markingResult.review_comments?.length && markingResultId) {
     await query('UPDATE marking_results SET review_comments = ? WHERE id = ?', [JSON.stringify(markingResult.review_comments), markingResultId]);
   }
+  if (markingResult.chapter_assessment && markingResultId) {
+    await query('UPDATE marking_results SET chapter_assessment = ? WHERE id = ?', [JSON.stringify(markingResult.chapter_assessment), markingResultId])
+      .catch((e) => console.warn('Could not save the chapter checklist (non-fatal):', e.message));
+  }
 
   let comparison = null;
   if (revisionNumber > 1) {
@@ -786,7 +790,7 @@ router.get('/:id', requireAuth, async (req, res) => {
       `SELECT rv.id, rv.revision_number, rv.progress_score, rv.comparison_json, rv.uploaded_at, rv.check_type, rv.marking_result_id,
               rv.status, rv.error_message, rv.track_id,
               mr.scores, mr.feedback AS overall_feedback, mr.total_score, mr.corrections, mr.review_comments,
-              mr.language_errors, mr.improvement_plan,
+              mr.language_errors, mr.improvement_plan, mr.chapter_assessment,
               a.filename, a.file_path
        FROM revision_submissions rv
        JOIN assignments a ON a.id = rv.assignment_id
@@ -831,6 +835,7 @@ router.get('/:id', requireAuth, async (req, res) => {
         corrections: corrections || [],
         review_comments: parseJson(r.review_comments, null),
         improvement_plan: improvementPlanView(parseJson(r.improvement_plan, null), r.marking_result_id),
+        chapter_assessment: parseJson(r.chapter_assessment, null),
         comparison,
         filename: r.filename,
         uploaded_at: r.uploaded_at

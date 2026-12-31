@@ -100,6 +100,11 @@ function mapResultRow(row) {
   const critical_table = parseJsonArray(plain.critical_table);
   const genie_output = parseJsonArray(plain.genie_output);
   const review_comments = parseJsonArray(plain.review_comments);
+  // Long theses marked chapter by chapter: which chapter met each rubric checklist item.
+  let chapter_assessment = plain.chapter_assessment || null;
+  if (typeof chapter_assessment === 'string') {
+    try { chapter_assessment = JSON.parse(chapter_assessment); } catch (e) { chapter_assessment = null; }
+  }
 
   const review_reasons = [];
   const flagged = plain.flagged_for_moderation === true || plain.flagged_for_moderation === 1;
@@ -127,6 +132,7 @@ function mapResultRow(row) {
     critical_table,
     genie_output,
     review_comments,
+    chapter_assessment,
     improvement_forecast: plain.improvement_forecast || null,
     comparative_insight: plain.comparative_insight || null,
     feedback_type: plain.feedback_type || 'standard',

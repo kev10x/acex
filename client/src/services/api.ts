@@ -307,6 +307,7 @@ export interface MarkingResult {
   corrections?: Correction[]; // Array of corrections and suggestions with location information
   language_errors?: LanguageError[]; // Array of grammar, spelling, and reference errors
   review_comments?: ReviewComment[] | null; // Treatise, thesis or dissertation: comments tied to locations
+  chapter_assessment?: ChapterAssessment | null; // Long thesis marked chapter by chapter
   feedback_type?: 'standard' | 'prescriptive' | 'reflective' | 'critical' | 'genie';
   feedback_verbosity?: 'brief' | 'standard' | 'comprehensive';
   prescriptive_table?: Array<{ criterion: string; issue: string; location: string; fix: string; priority: string }>;
@@ -2722,6 +2723,28 @@ export type ImprovementPlan =
   | { status: 'generating'; started_at?: string; rows?: undefined }
   | { status: 'failed'; error?: string; rows?: undefined };
 
+/** A long thesis marked chapter by chapter: the rubric as a checklist and where each item was met. */
+export interface ChapterChecklistEvidence {
+  part: string;
+  status: 'met' | 'partly';
+  quote: string;
+  note?: string;
+}
+
+export interface ChapterChecklistItem {
+  id: string;
+  look_for: string;
+  status: 'met' | 'partly' | 'not_found';
+  found_in: string[];
+  evidence: ChapterChecklistEvidence[];
+}
+
+export interface ChapterAssessment {
+  generated_at?: string;
+  parts: { title: string; characters: number; assessed: boolean; summary: string | null }[];
+  checklist: { criterion: string; max_points: number; items: ChapterChecklistItem[] }[];
+}
+
 export interface RevisionSubmission {
   id: number;
   /** Unique in the series (used in URLs); draft_number counts drafts within the chapter. */
@@ -2742,6 +2765,7 @@ export interface RevisionSubmission {
   corrections: unknown[];
   review_comments?: ReviewComment[] | null;
   improvement_plan?: ImprovementPlan | null;
+  chapter_assessment?: ChapterAssessment | null;
   comparison: RevisionComparison | null;
   filename: string;
   uploaded_at: string;
